@@ -22,11 +22,37 @@
  */
 
 import {
-  HEADER_BYTES, TYPE_CHUNK, TYPE_CONTROL, UnauthenticatedFrame,
+  CHUNK_SIZE, HEADER_BYTES, TYPE_CHUNK, TYPE_CONTROL, UnauthenticatedFrame,
   decodeHeader, open, openControl,
 } from './frame.js'
 import { sendControl as sendControlFrame } from './control.js'
 import { EMPTY_CHAIN, chainHash, hex, equalHex } from './digest.js'
+
+/**
+ * Why a manifest cannot be acted on, or null when it can.
+ *
+ * Nothing checked one before this, and every check downstream assumed a
+ * number. A sender that left `size` out, or sent an object, made both
+ * `size > RELAYED_MAX_BYTES` (the relay cap, element.js and cli.js) and
+ * `received > manifest.size` (the over-size check, below) compare against
+ * NaN and come out false: the cap never declined, and chunks were written
+ * without limit until a `complete` that need never come. The offer screen
+ * said "NaN KB". The peer is authenticated by then, so this is a paired
+ * sender misbehaving, and it is fatal like every other contradiction from
+ * our own peer. The Rust receiver's serde types already refuse the same.
+ *
+ * @param {Manifest} m
+ * @returns {string | null}
+ */
+export function manifestProblem(m) {
+  // fileSeq 0xffffffff is the control frames' (frame.js's CONTROL_SEQ).
+  if (!Number.isInteger(m.seq) || m.seq < 0 || m.seq >= 0xffffffff) return 'seq'
+  if (typeof m.name !== 'string') return 'name'
+  if (m.mime !== undefined && typeof m.mime !== 'string') return 'mime'
+  if (!Number.isSafeInteger(m.size) || m.size < 0) return 'size'
+  if (m.chunks !== Math.max(1, Math.ceil(m.size / CHUNK_SIZE))) return 'chunks'
+  return null
+}
 
 // Replies to our sender, versus offers addressed to us.
 const SENDER_REPLIES = ['accept', 'decline', 'done', 'error']
@@ -128,6 +154,8 @@ export function createReceiver({
    * } | null}
    */
   let active = null
+  // An offer delivered to onOffer and not yet answered.
+  let offered = false
 
   // Every reply this side originates goes through control.js's sendControl,
   // which queues on nextControlIndex so that replies reach the wire in index
@@ -208,9 +236,19 @@ export function createReceiver({
   /** @param {Manifest} manifest */
   async function handleManifest(manifest) {
     if (active) throw new Error('Peer offered a file while one was already in flight')
+    // A second offer before the first is answered is something no sender
+    // does, since every one waits for its reply, and the Rust receiver has
+    // always refused it. Accepting it here let a sender replace the offer on
+    // screen just before the click, so Accept answered metadata the person
+    // had not read.
+    if (offered) throw new Error('Peer offered a second file before the first was answered')
+    const problem = manifestProblem(manifest)
+    if (problem) throw new Error(`Peer sent an unusable offer: ${problem}`)
+    offered = true
 
     const decline = async () => {
       active = null
+      offered = false
       await sendControl({ t: 'decline', seq: manifest.seq })
     }
 
@@ -252,6 +290,7 @@ export function createReceiver({
         digest: EMPTY_CHAIN(),
         received: 0,
       }
+      offered = false
       await sendControl({ t: 'accept', seq: manifest.seq })
       return sink
     }

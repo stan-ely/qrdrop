@@ -159,6 +159,9 @@ pub enum Error {
     Runt,
     Malformed(String),
     OfferWhileBusy,
+    /// A manifest whose chunk count does not follow from its size, or whose
+    /// seq is the control frames'. Named for the field, as the JS names it.
+    UnusableOffer(&'static str),
     ChunkWithoutFile,
     ExcessData,
     LastAtWrongChunk,
@@ -186,6 +189,7 @@ impl fmt::Display for Error {
             Error::OfferWhileBusy => {
                 f.write_str("Peer offered a file while one was already in flight")
             }
+            Error::UnusableOffer(field) => write!(f, "Peer sent an unusable offer: {field}"),
             Error::ChunkWithoutFile => f.write_str("Chunk arrived with no accepted file"),
             Error::ExcessData => f.write_str("Peer sent more data than the manifest declared"),
             Error::LastAtWrongChunk => f.write_str("End-of-file flag arrived at the wrong chunk"),
@@ -876,6 +880,16 @@ impl Session {
         // sender does, since every one waits for its reply.
         if !matches!(self.incoming, Incoming::Idle) {
             return Err(Error::OfferWhileBusy);
+        }
+        // serde has already made size and chunks numbers; what it cannot see
+        // is whether they agree, and a seq of CONTROL_SEQ, which would be a
+        // file whose nonces are the control stream's. receiver.js's
+        // manifestProblem is the same list.
+        if manifest.seq == CONTROL_SEQ {
+            return Err(Error::UnusableOffer("seq"));
+        }
+        if manifest.chunks != chunk_count(manifest.size) {
+            return Err(Error::UnusableOffer("chunks"));
         }
         self.incoming = Incoming::Offered(manifest.clone());
         self.events.push_back(Event::Offer(manifest));

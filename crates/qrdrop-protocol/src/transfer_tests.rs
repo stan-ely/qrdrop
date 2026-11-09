@@ -595,6 +595,31 @@ fn a_second_offer_while_one_is_open_is_fatal() {
 }
 
 #[test]
+fn an_offer_whose_fields_disagree_is_fatal_and_never_shown() {
+    for (seq, size, chunks, field) in [
+        (0, 10, 2, "chunks"),
+        (0, CHUNK_SIZE as u64 + 1, 1, "chunks"),
+        (CONTROL_SEQ, 1, 1, "seq"),
+    ] {
+        let (mut host, mut guest) = pair();
+        host.send_control(Control::Manifest(Manifest {
+            seq,
+            name: "x".into(),
+            size,
+            mime: DEFAULT_MIME.into(),
+            chunks,
+        }));
+        while let Some(f) = host.poll_transmit() {
+            guest.handle_frame(&f, Instant::now());
+        }
+        assert_eq!(
+            guest.poll_event(),
+            Some(Event::Failed(Error::UnusableOffer(field)))
+        );
+    }
+}
+
+#[test]
 fn excess_data_and_a_misplaced_last_flag_are_fatal() {
     for (size, chunks, last_at, want) in [
         (10, 1, 0, Error::ExcessData),
