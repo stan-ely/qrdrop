@@ -109,12 +109,14 @@ fn rendezvous() {
         let l: crate::PublicKey = arr(&c["listen_public"]);
         let want = |k: &str| unhex(c[k].as_str().unwrap());
         // What the JS sealed, the Rust seals byte for byte, and opens.
-        assert_eq!(key.seal_dial(&n, &d).as_slice(), want("dial"));
-        assert_eq!(key.seal_listen(&n, &d, &l).as_slice(), want("listen"));
-        assert_eq!(key.seal_ok(&n, &d, &l).as_slice(), want("ok"));
-        assert_eq!(key.open_dial(&n, &want("dial")), Some(d));
-        assert_eq!(key.open_listen(&n, &d, &want("listen")), Some(l));
-        assert!(key.open_ok(&n, &d, &l, &want("ok")));
+        let committed: crate::Commitment = arr(&c["dial_commitment"]);
+        assert_eq!(crate::commitment(&d), committed);
+        assert_eq!(key.seal_commit(&n, &d).as_slice(), want("commit"));
+        assert_eq!(key.seal_listen(&n, &committed, &l).as_slice(), want("listen"));
+        assert_eq!(key.seal_reveal(&n, &d, &l).as_slice(), want("reveal"));
+        assert_eq!(key.open_commit(&n, &want("commit")), Some(committed));
+        assert_eq!(key.open_listen(&n, &committed, &want("listen")), Some(l));
+        assert_eq!(key.open_reveal(&n, &committed, &l, &want("reveal")), Some(d));
     }
 }
 

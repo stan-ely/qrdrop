@@ -142,10 +142,23 @@ export function encodeSecret(secret, locator = null) {
   return locator ? `${code}.${encodeLocator(locator)}` : code
 }
 
-// The one locator layout so far. A decoder ignores any other version rather
-// than refusing it, which is what lets the layout grow: a code from a newer
-// device still pairs over the relays with an older one.
-const LOCATOR_V1 = 1
+// The locator's version is the rendezvous's version, since the locator is
+// what tells a dialler there is a listener to speak it to. A decoder ignores
+// any version it does not read rather than refusing it, which is what lets
+// the layout grow: a code from a newer device still pairs over the relays
+// with an older one.
+//
+// Version 2 is the only one read. Its layout is version 1's; what changed is
+// the handshake behind it, where the dialler now commits to its key before
+// the listener reveals its own (core/rendezvous.js says why). Version 1 is
+// IGNORED, not read: a v1 locator comes from a listener (npm 0.7.0, app
+// 1.4.0) that speaks the handshake a man in the middle holding the code can
+// grind a SAS match against, with this side as the dialler, the seat the
+// grinding is aimed at. Ignoring it pairs over the relays instead, where
+// that is not on offer. The cost is that an old and a new device cannot
+// pair with no internet at all, which the switch being opt-in and the old
+// release being days old made the right trade.
+const LOCATOR_V2 = 2
 const MAX_LOCATOR_ADDRESSES = 4
 
 /**
@@ -168,7 +181,7 @@ function encodeLocator({ port, addresses }) {
   if (addresses.length < 1 || addresses.length > MAX_LOCATOR_ADDRESSES) {
     throw new Error(`A locator carries 1 to ${MAX_LOCATOR_ADDRESSES} addresses, not ${addresses.length}`)
   }
-  const bytes = [LOCATOR_V1, port >> 8, port & 0xff]
+  const bytes = [LOCATOR_V2, port >> 8, port & 0xff]
   for (const address of addresses) {
     const octets = address.split('.').map(Number)
     if (octets.length !== 4 || !octets.every(o => Number.isInteger(o) && o >= 0 && o <= 255) || !/^[0-9.]+$/.test(address)) {
@@ -196,7 +209,7 @@ function decodeLocator(text) {
     // atob refuses a length that is 1 mod 4: no whole byte in the last group.
     throw new Error(MALFORMED_LOCATOR)
   }
-  if (bytes[0] !== LOCATOR_V1) return null
+  if (bytes[0] !== LOCATOR_V2) return null
   const count = (bytes.length - 3) / 4
   const port = (bytes[1] << 8) | bytes[2]
   if (!Number.isInteger(count) || count < 1 || count > MAX_LOCATOR_ADDRESSES || port === 0) {

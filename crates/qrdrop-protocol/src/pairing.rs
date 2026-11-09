@@ -21,6 +21,20 @@ use crate::transfer::Session;
 /// A raw uncompressed P-256 point: `0x04 || X || Y`.
 pub const PUBLIC_KEY_BYTES: usize = 65;
 
+/// The length of a [`commitment`]: a SHA-256.
+pub const COMMITMENT_BYTES: usize = 32;
+
+/// `commitment` in `src/core/session.js`, which carries the reasoning:
+/// SHA-256("qrdrop commit v1" || raw key), sent before the key so that whoever
+/// reveals second is already bound to their key when they learn the other's,
+/// and a man in the middle cannot grind keys until the two SASes match.
+pub fn commitment(public: &[u8; PUBLIC_KEY_BYTES]) -> [u8; COMMITMENT_BYTES] {
+    let mut h = Sha256::new();
+    h.update(b"qrdrop commit v1");
+    h.update(public);
+    h.finalize().into()
+}
+
 /// [`Pairing::pick`] before encoding. 128 bits, because unlike the SAS it is
 /// compared by a machine, and a value an attacker could guess would let them
 /// steer a guest without holding the session.

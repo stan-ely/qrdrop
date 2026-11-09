@@ -7,18 +7,24 @@
 //! it, and nothing latches on a message that does not verify. A stranger
 //! costs a handshake slot and nothing else, where a listener that latched on
 //! the first key to arrive would let them force a SAS mismatch and spend the
-//! secret's one roll.
+//! secret's one roll. And the dialler sends only a commitment to its key until
+//! the listener has sent its own, so a man in the middle who holds the code
+//! cannot see one key and then grind the other until the two SASes match.
 //!
 //! ```text
-//! 1. listener -> dialler  hello   n                                  16
-//! 2. dialler -> listener  dial    D || HMAC("dial" || n || D)        97
-//! 3. listener -> dialler  listen  L || HMAC("listen" || n || D || L) 97
-//! 4. dialler -> listener  ok      HMAC("ok" || n || D || L)          32
+//! 1. listener -> dialler  hello   n                                     16
+//! 2. dialler -> listener  commit  C || HMAC("commit"  || n || C)        64
+//! 3. listener -> dialler  listen  L || HMAC("listen2" || n || C || L)   97
+//! 4. dialler -> listener  reveal  D || HMAC("reveal"  || n || D || L)   97
 //! ```
 //!
-//! The `open_*` methods answer `None` or `false` for anything that does not
-//! verify and never error: a stranger is the expected case on a shared
-//! network. The comparison is `hmac`'s `verify_slice`, which is constant-time.
+//! `C` is [`crate::commitment`] of `D`, and a listener checks the revealed `D`
+//! against it as well as the MAC. This is version 2 (the locator's version
+//! byte); version 1 is gone from both ends, for the reason the JS gives.
+//!
+//! The `open_*` methods answer `None` for anything that does not verify and
+//! never error: a stranger is the expected case on a shared network. The
+//! comparison is `hmac`'s `verify_slice`, which is constant-time.
 
 use std::fmt;
 
@@ -26,19 +32,23 @@ use hmac::{Hmac, Mac};
 use rand_core::{OsRng, RngCore};
 use sha2::Sha256;
 
-use crate::pairing::PUBLIC_KEY_BYTES;
+use crate::pairing::{COMMITMENT_BYTES, PUBLIC_KEY_BYTES, commitment};
 
 pub const NONCE_BYTES: usize = 16;
 pub const MAC_BYTES: usize = 32;
-/// The dial and listen messages: a public key and its MAC.
+/// Message 2: the dialler's commitment and its MAC.
+pub const COMMIT_BYTES: usize = COMMITMENT_BYTES + MAC_BYTES;
+/// Messages 3 and 4: a public key and its MAC.
 pub const KEYED_BYTES: usize = PUBLIC_KEY_BYTES + MAC_BYTES;
 
 pub type Nonce = [u8; NONCE_BYTES];
 pub type PublicKey = [u8; PUBLIC_KEY_BYTES];
+/// A [`crate::commitment`].
+pub type Commitment = [u8; COMMITMENT_BYTES];
 
-const DIAL: &[u8] = b"dial";
-const LISTEN: &[u8] = b"listen";
-const OK: &[u8] = b"ok";
+const COMMIT: &[u8] = b"commit";
+const LISTEN: &[u8] = b"listen2";
+const REVEAL: &[u8] = b"reveal";
 
 /// A fresh nonce, for the hello.
 pub fn nonce() -> Nonce {
@@ -83,26 +93,37 @@ impl RendezvousKey {
         out
     }
 
-    /// Message 2, the dialler's key and its proof of the code.
-    pub fn seal_dial(&self, nonce: &Nonce, dial: &PublicKey) -> [u8; KEYED_BYTES] {
-        self.seal_keyed(dial, &[DIAL, nonce, dial])
+    /// Message 2: the dialler's commitment to its key, and its proof of the
+    /// code. The key itself goes out only in message 4.
+    pub fn seal_commit(&self, nonce: &Nonce, dial: &PublicKey) -> [u8; COMMIT_BYTES] {
+        let c = commitment(dial);
+        let mut out = [0u8; COMMIT_BYTES];
+        out[..COMMITMENT_BYTES].copy_from_slice(&c);
+        out[COMMITMENT_BYTES..]
+            .copy_from_slice(&self.mac(&[COMMIT, nonce, &c]).finalize().into_bytes());
+        out
     }
 
-    /// The listener's check of message 2: the dialler's key, or `None` for
-    /// anyone who does not hold the code.
-    pub fn open_dial(&self, nonce: &Nonce, message: &[u8]) -> Option<PublicKey> {
-        let (dial, tag) = split_keyed(message)?;
-        self.mac(&[DIAL, nonce, &dial])
+    /// The listener's check of message 2: the dialler's commitment, or `None`
+    /// for anyone who does not hold the code.
+    pub fn open_commit(&self, nonce: &Nonce, message: &[u8]) -> Option<Commitment> {
+        if message.len() != COMMIT_BYTES {
+            return None;
+        }
+        let (c, tag) = message.split_at(COMMITMENT_BYTES);
+        let c: Commitment = c.try_into().ok()?;
+        self.mac(&[COMMIT, nonce, &c])
             .verify_slice(tag)
             .ok()
-            .map(|()| dial)
+            .map(|()| c)
     }
 
-    /// Message 3, the listener's key, bound to the dialler's.
+    /// Message 3, the listener's key, bound to the dialler's commitment, and
+    /// sent before the dialler's key is on the wire.
     pub fn seal_listen(
         &self,
         nonce: &Nonce,
-        dial: &PublicKey,
+        dial: &Commitment,
         listen: &PublicKey,
     ) -> [u8; KEYED_BYTES] {
         self.seal_keyed(listen, &[LISTEN, nonce, dial, listen])
@@ -112,7 +133,7 @@ impl RendezvousKey {
     pub fn open_listen(
         &self,
         nonce: &Nonce,
-        dial: &PublicKey,
+        dial: &Commitment,
         message: &[u8],
     ) -> Option<PublicKey> {
         let (listen, tag) = split_keyed(message)?;
@@ -122,27 +143,31 @@ impl RendezvousKey {
             .map(|()| listen)
     }
 
-    /// Message 4: the dialler has the listener's key and agrees on all of it.
-    pub fn seal_ok(&self, nonce: &Nonce, dial: &PublicKey, listen: &PublicKey) -> [u8; MAC_BYTES] {
-        self.mac(&[OK, nonce, dial, listen])
-            .finalize()
-            .into_bytes()
-            .into()
-    }
-
-    /// The listener's check of message 4. Only after this may it show a SAS.
-    pub fn open_ok(
+    /// Message 4: the dialler's key, now that the listener is bound to its
+    /// own, and its agreement on both.
+    pub fn seal_reveal(
         &self,
         nonce: &Nonce,
         dial: &PublicKey,
         listen: &PublicKey,
+    ) -> [u8; KEYED_BYTES] {
+        self.seal_keyed(dial, &[REVEAL, nonce, dial, listen])
+    }
+
+    /// The listener's check of message 4: the dialler's key, if it is the one
+    /// committed to and the MAC holds. Only after this may it show a SAS.
+    pub fn open_reveal(
+        &self,
+        nonce: &Nonce,
+        committed: &Commitment,
+        listen: &PublicKey,
         message: &[u8],
-    ) -> bool {
-        message.len() == MAC_BYTES
-            && self
-                .mac(&[OK, nonce, dial, listen])
-                .verify_slice(message)
-                .is_ok()
+    ) -> Option<PublicKey> {
+        let (dial, tag) = split_keyed(message)?;
+        self.mac(&[REVEAL, nonce, &dial, listen])
+            .verify_slice(tag)
+            .ok()?;
+        (commitment(&dial) == *committed).then_some(dial)
     }
 }
 
@@ -171,53 +196,92 @@ mod tests {
     #[test]
     fn the_four_messages_go_round() {
         let (k, n, d, l) = setup();
-        assert_eq!(k.open_dial(&n, &k.seal_dial(&n, &d)), Some(d));
-        assert_eq!(k.open_listen(&n, &d, &k.seal_listen(&n, &d, &l)), Some(l));
-        assert!(k.open_ok(&n, &d, &l, &k.seal_ok(&n, &d, &l)));
+        let c = k.open_commit(&n, &k.seal_commit(&n, &d)).unwrap();
+        assert_eq!(c, commitment(&d));
+        assert_eq!(k.open_listen(&n, &c, &k.seal_listen(&n, &c, &l)), Some(l));
+        assert_eq!(
+            k.open_reveal(&n, &c, &l, &k.seal_reveal(&n, &d, &l)),
+            Some(d)
+        );
+    }
+
+    /// The defence against grinding: the dialler's first keyed message
+    /// carries no key, so whoever answers it has to commit to L blind.
+    #[test]
+    fn the_dialler_key_is_not_in_the_commit() {
+        let (k, n, d, _) = setup();
+        let commit = k.seal_commit(&n, &d);
+        assert_eq!(commit.len(), COMMIT_BYTES);
+        assert!(commit.len() < PUBLIC_KEY_BYTES);
+    }
+
+    /// A reveal of any key but the committed one does not latch, even with a
+    /// MAC that holds: that is a man in the middle who ground a new key after
+    /// seeing L.
+    #[test]
+    fn a_reveal_of_another_key_is_refused() {
+        let (k, n, d, l) = setup();
+        let c = commitment(&d);
+        let other = [9; PUBLIC_KEY_BYTES];
+        assert_eq!(
+            k.open_reveal(&n, &c, &l, &k.seal_reveal(&n, &other, &l)),
+            None
+        );
     }
 
     #[test]
     fn a_dialler_without_the_code_is_refused() {
         let (k, n, d, _) = setup();
         let stranger = Secret::generate().rendezvous_key();
-        assert_eq!(k.open_dial(&n, &stranger.seal_dial(&n, &d)), None);
+        assert_eq!(k.open_commit(&n, &stranger.seal_commit(&n, &d)), None);
     }
 
     #[test]
-    fn a_dial_replayed_from_another_connection_does_not_latch() {
+    fn a_commit_replayed_from_another_connection_does_not_latch() {
         let (k, n, d, _) = setup();
-        assert_eq!(k.open_dial(&nonce(), &k.seal_dial(&n, &d)), None);
+        assert_eq!(k.open_commit(&nonce(), &k.seal_commit(&n, &d)), None);
     }
 
     #[test]
-    fn a_key_swapped_on_the_path_fails_in_either_direction() {
+    fn a_value_swapped_on_the_path_fails_in_either_direction() {
         let (k, n, d, l) = setup();
+        let c = commitment(&d);
         let other = [9; PUBLIC_KEY_BYTES];
-        let mut dial = k.seal_dial(&n, &d);
-        dial[..PUBLIC_KEY_BYTES].copy_from_slice(&other);
-        assert_eq!(k.open_dial(&n, &dial), None);
-        let mut listen = k.seal_listen(&n, &d, &l);
+        let mut commit = k.seal_commit(&n, &d);
+        commit[0] ^= 1;
+        assert_eq!(k.open_commit(&n, &commit), None);
+        let mut listen = k.seal_listen(&n, &c, &l);
         listen[..PUBLIC_KEY_BYTES].copy_from_slice(&other);
-        assert_eq!(k.open_listen(&n, &d, &listen), None);
-        assert_eq!(k.open_listen(&n, &other, &k.seal_listen(&n, &d, &l)), None);
-        assert!(!k.open_ok(&n, &d, &other, &k.seal_ok(&n, &d, &l)));
+        assert_eq!(k.open_listen(&n, &c, &listen), None);
+        assert_eq!(
+            k.open_listen(&n, &commitment(&other), &k.seal_listen(&n, &c, &l)),
+            None
+        );
+        assert_eq!(
+            k.open_reveal(&n, &c, &other, &k.seal_reveal(&n, &d, &l)),
+            None
+        );
     }
 
     #[test]
     fn no_message_reflects_back_as_another() {
         let (k, n, d, l) = setup();
-        assert_eq!(k.open_listen(&n, &d, &k.seal_dial(&n, &d)), None);
-        assert_eq!(k.open_dial(&n, &k.seal_listen(&n, &d, &l)), None);
-        assert!(!k.open_ok(&n, &d, &l, &k.seal_listen(&n, &d, &l)[PUBLIC_KEY_BYTES..]));
+        let c = commitment(&d);
+        // A listen and a reveal are the same shape; the labels keep them apart.
+        assert_eq!(k.open_reveal(&n, &c, &l, &k.seal_listen(&n, &c, &d)), None);
+        assert_eq!(k.open_listen(&n, &c, &k.seal_reveal(&n, &d, &l)), None);
     }
 
     #[test]
     fn a_message_of_the_wrong_length_is_refused() {
         let (k, n, d, l) = setup();
-        let dial = k.seal_dial(&n, &d);
-        assert_eq!(k.open_dial(&n, &dial[..KEYED_BYTES - 1]), None);
-        assert_eq!(k.open_dial(&n, &[]), None);
-        assert_eq!(k.open_listen(&n, &d, &[0; KEYED_BYTES + 1]), None);
-        assert!(!k.open_ok(&n, &d, &l, &[0; MAC_BYTES - 1]));
+        let c = commitment(&d);
+        let commit = k.seal_commit(&n, &d);
+        assert_eq!(k.open_commit(&n, &commit[..COMMIT_BYTES - 1]), None);
+        assert_eq!(k.open_commit(&n, &[]), None);
+        // A first-version dial, 97 bytes, is refused on its length alone.
+        assert_eq!(k.open_commit(&n, &[0; KEYED_BYTES]), None);
+        assert_eq!(k.open_listen(&n, &c, &[0; KEYED_BYTES + 1]), None);
+        assert_eq!(k.open_reveal(&n, &c, &l, &[0; MAC_BYTES]), None);
     }
 }

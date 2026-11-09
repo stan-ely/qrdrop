@@ -248,10 +248,16 @@ fn bare_code(text: &str) -> Option<(&str, Option<&str>)> {
     (key.len() == 43 && key.bytes().all(is_b64url) && locator_ok).then_some((key, locator))
 }
 
-/// The one locator layout so far. A decoder ignores any other version rather
-/// than refusing it, which is what lets the layout grow: a code from a newer
-/// device still pairs over the relays with an older one.
-const LOCATOR_V1: u8 = 1;
+/// The locator's version is the rendezvous's version. Version 2 is the only
+/// one read; its layout is version 1's, and what changed is the handshake
+/// behind it, where the dialler commits to its key before the listener
+/// reveals its own (`rendezvous.rs`). A v1 locator is ignored, so the code
+/// pairs over the relays: its listener speaks the handshake a man in the
+/// middle holding the code can grind a SAS match against, aimed at the
+/// dialler. `LOCATOR_V2` in `src/core/secret.js` says the rest. A decoder
+/// ignores any version it does not read rather than refusing it, which is
+/// what lets the layout grow.
+const LOCATOR_V2: u8 = 2;
 const MAX_LOCATOR_ADDRESSES: usize = 4;
 
 /// Where the code's own device is listening on the local network, for
@@ -278,7 +284,7 @@ impl Locator {
             (1..=MAX_LOCATOR_ADDRESSES).contains(&self.addresses.len()),
             "a locator carries 1 to {MAX_LOCATOR_ADDRESSES} addresses"
         );
-        let mut bytes = vec![LOCATOR_V1];
+        let mut bytes = vec![LOCATOR_V2];
         bytes.extend_from_slice(&self.port.to_be_bytes());
         for address in &self.addresses {
             bytes.extend_from_slice(&address.octets());
@@ -292,7 +298,7 @@ impl Locator {
     /// damaged in one place is not one to trust the rest of.
     fn decode(text: &str) -> Result<Option<Locator>, CodeError> {
         let bytes = from_base64url(text).ok_or(CodeError::MalformedLocator)?;
-        let Some((&LOCATOR_V1, rest)) = bytes.split_first() else {
+        let Some((&LOCATOR_V2, rest)) = bytes.split_first() else {
             return Ok(None);
         };
         let Some((port, addresses)) = rest.split_first_chunk::<2>() else {

@@ -888,7 +888,7 @@ export async function openRoom({
 }) {
   // A scanner that was told where the other device is tries there first, and
   // goes to the relays only when nobody holding the code answered. Once the
-  // dial resolves with a room it has sent its `ok`, and the listener may be
+  // dial resolves with a room it has sent its reveal, and the listener may be
   // showing a SAS: there is no falling back from that, and nothing here does
   // (transport/rendezvous.js, "ONE ROLL PER SECRET").
   let dialFailed = false
@@ -987,7 +987,7 @@ export async function openRoom({
     throw error
   }
   clearTimeout(timer)
-  // A room won, so nobody will dial: stop listening. Only a checked `ok`
+  // A room won, so nobody will dial: stop listening. Only a checked reveal
   // resolves the listener, so no SAS was shown on that side to forget.
   listener?.close()
 

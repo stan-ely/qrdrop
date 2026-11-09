@@ -172,15 +172,16 @@ async fn answer(tcp: tokio::net::TcpStream, from: IpAddr, secret: &Secret) -> Op
     let key = secret.rendezvous_key();
     let nonce = qrdrop_protocol::nonce();
     send(&mut s, &nonce).await?;
-    let dial = key.open_dial(&nonce, &first_binary(&mut s.rx).await?)?;
-    // Only now, with the code proved: a stranger never costs a keypair.
+    let committed = key.open_commit(&nonce, &first_binary(&mut s.rx).await?)?;
+    // Only now, with the code proved: a stranger never costs a keypair. And
+    // L goes out holding only the dialler's commitment, which is the defence
+    // against a man in the middle grinding a SAS match (`qrdrop_protocol`'s
+    // rendezvous.rs).
     let keypair = Keypair::generate();
     let listen = *keypair.public_key();
-    send(&mut s, &key.seal_listen(&nonce, &dial, &listen)).await?;
-    let ok = first_binary(&mut s.rx).await?;
-    if !key.open_ok(&nonce, &dial, &listen, &ok) {
-        return None;
-    }
+    send(&mut s, &key.seal_listen(&nonce, &committed, &listen)).await?;
+    let reveal = first_binary(&mut s.rx).await?;
+    let dial = key.open_reveal(&nonce, &committed, &listen, &reveal)?;
     let pairing = keypair.establish(&dial, secret, Role::Host).ok()?;
     Some(Met {
         pairing,
@@ -219,19 +220,21 @@ pub(crate) async fn dial_met(addrs: Vec<SocketAddr>, secret: &Secret) -> Option<
         drop(hellos);
         let keypair = Keypair::generate();
         let dial = *keypair.public_key();
-        send(&mut s, &key.seal_dial(&nonce, &dial)).await?;
-        let listen = key.open_listen(&nonce, &dial, &first_binary(&mut s.rx).await?)?;
+        // The commitment, not the key: D stays off the wire until L is on it.
+        send(&mut s, &key.seal_commit(&nonce, &dial)).await?;
+        let committed = qrdrop_protocol::commitment(&dial);
+        let listen = key.open_listen(&nonce, &committed, &first_binary(&mut s.rx).await?)?;
         Some((s, nonce, peer, keypair, dial, listen))
     })
     .await
     .ok()??;
     let (mut s, nonce, peer, keypair, dial, listen) = keyed;
-    // Outside the timeout, so it cannot cut the ok half-sent: a listener that
-    // read a whole ok has latched, and this side must then not be off trying
-    // the relays as if it had not.
+    // Outside the timeout, so it cannot cut the reveal half-sent: a listener
+    // that read a whole reveal has latched, and this side must then not be
+    // off trying the relays as if it had not.
     tokio::time::timeout(
         HANDSHAKE_TIMEOUT,
-        send(&mut s, &key.seal_ok(&nonce, &dial, &listen)),
+        send(&mut s, &key.seal_reveal(&nonce, &dial, &listen)),
     )
     .await
     .ok()??;
@@ -316,11 +319,11 @@ mod tests {
         assert!(host.await.unwrap().is_some());
     }
 
-    /// The half-finished handshake the note designs against: the dial and
-    /// the listen go through, and the ok never arrives. The listener must not
-    /// have paired -- it shows no SAS -- and must take the next dial.
+    /// The half-finished handshake the note designs against: the commit and
+    /// the listen go through, and the reveal never arrives. The listener must
+    /// not have paired -- it shows no SAS -- and must take the next dial.
     #[tokio::test]
-    async fn a_handshake_cut_before_the_ok_never_pairs_the_listener() {
+    async fn a_handshake_cut_before_the_reveal_never_pairs_the_listener() {
         let secret = Secret::generate();
         let l = OfflineListener::bind_on(Ipv4Addr::LOCALHOST).await;
         let at = addr_of(&l);
@@ -342,15 +345,16 @@ mod tests {
             .unwrap();
         let dial = *Keypair::generate().public_key();
         ws.send(Message::Binary(
-            key.seal_dial(&nonce, &dial).to_vec().into(),
+            key.seal_commit(&nonce, &dial).to_vec().into(),
         ))
         .await
         .unwrap();
         let listen = ws.next().await.unwrap().unwrap().into_data();
-        assert!(key.open_listen(&nonce, &dial, &listen).is_some());
+        let committed = qrdrop_protocol::commitment(&dial);
+        assert!(key.open_listen(&nonce, &committed, &listen).is_some());
         drop(ws);
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(!host.is_finished(), "the listener paired without an ok");
+        assert!(!host.is_finished(), "the listener paired without a reveal");
 
         assert!(dial_met(vec![at], &secret).await.is_some());
         assert!(host.await.unwrap().is_some());

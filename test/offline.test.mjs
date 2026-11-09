@@ -25,9 +25,9 @@ import { dialRendezvous, dialableAddresses, acceptRendezvous } from '../src/tran
 import { dialWebSocket, createLanSocket } from '../src/transport/lan.js'
 import { openRoom } from '../src/transport/room.js'
 import {
-  rendezvousKey, sealDial, openListen, NONCE_BYTES,
+  rendezvousKey, sealCommit, openListen, sealReveal, NONCE_BYTES,
 } from '../src/core/rendezvous.js'
-import { createEphemeralKeypair, exportPublicKey } from '../src/core/session.js'
+import { commitment, createEphemeralKeypair, exportPublicKey } from '../src/core/session.js'
 import { generateSecret, deriveTopic, derivePassword } from '../src/core/secret.js'
 import { fakeNetwork } from './helpers/fake-network.mjs'
 import { rawUpgrade, closesWithin } from './helpers/raw-ws.mjs'
@@ -135,21 +135,49 @@ test('a stranger who connects and says nothing does not keep the peer out', asyn
   }
 })
 
-test('a handshake cut before its ok never pairs the listener', async () => {
+test('a handshake cut before its reveal never pairs the listener', async () => {
   const secret = generateSecret()
   const l = await listen(secret)
   try {
-    // Everything the real dialler does, up to and not including the ok.
+    // Everything the real dialler does, up to and not including the reveal.
     const key = await rendezvousKey(secret)
     const s = await dialWebSocket(/** @type {any} */ (globalThis.WebSocket), `ws://127.0.0.1:${l.port}/`, 1000)
     const nonce = await next(s)
     assert.equal(nonce.length, NONCE_BYTES)
     const dialPublic = await exportPublicKey(await createEphemeralKeypair())
-    s.send(await sealDial(key, nonce, dialPublic))
-    assert.ok(await openListen(key, nonce, dialPublic, await next(s)), 'the listener answered keyed')
+    s.send(await sealCommit(key, nonce, dialPublic))
+    assert.ok(await openListen(key, nonce, await commitment(dialPublic), await next(s)), 'the listener answered keyed')
     s.close()
     await sleep(100)
-    assert.equal(await pending(l.accepted), true, 'the listener paired without an ok')
+    assert.equal(await pending(l.accepted), true, 'the listener paired without a reveal')
+
+    const guest = await dialTo(l, secret)
+    assert.ok(guest, 'the real pairing still gets in')
+    const host = await l.accepted
+    await Promise.all([host.close(), guest.close()])
+  } finally {
+    l.close()
+  }
+})
+
+test('a dialler that reveals a key other than the one it committed to is dropped, and latches nothing', async () => {
+  // The grinding man in the middle, as a dialler: it holds the code, so
+  // every MAC it sends is good, but the key it reveals was not the one it
+  // was bound to before it saw L.
+  const secret = generateSecret()
+  const l = await listen(secret)
+  try {
+    const key = await rendezvousKey(secret)
+    const s = await dialWebSocket(/** @type {any} */ (globalThis.WebSocket), `ws://127.0.0.1:${l.port}/`, 1000)
+    const nonce = await next(s)
+    const committed = await exportPublicKey(await createEphemeralKeypair())
+    s.send(await sealCommit(key, nonce, committed))
+    const listenPublic = await openListen(key, nonce, await commitment(committed), await next(s))
+    assert.ok(listenPublic)
+    const ground = await exportPublicKey(await createEphemeralKeypair())
+    s.send(await sealReveal(key, nonce, ground, listenPublic))
+    await sleep(100)
+    assert.equal(await pending(l.accepted), true, 'the listener latched on a key nobody committed to')
 
     const guest = await dialTo(l, secret)
     assert.ok(guest, 'the real pairing still gets in')

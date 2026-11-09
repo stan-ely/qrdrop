@@ -44,8 +44,8 @@ import { pathToFileURL } from 'node:url'
 import {
   decodePairing, deriveRendezvousKey, deriveTopic, derivePassword, encodeSecret, encodeSecretURL, toBase64url,
 } from '../src/core/secret.js'
-import { rendezvousKey, sealDial, sealListen, sealOk } from '../src/core/rendezvous.js'
-import { establishSession, SAS_EMOJI } from '../src/core/session.js'
+import { rendezvousKey, sealCommit, sealListen, sealReveal } from '../src/core/rendezvous.js'
+import { commitment, establishSession, SAS_EMOJI } from '../src/core/session.js'
 import {
   CHUNK_SIZE, HEADER_BYTES, MAX_FRAME_BYTES, TAG_BYTES, TYPE_CHUNK, TYPE_CONTROL,
   decodeHeader, encodeHeader, open, seal, sealControl,
@@ -161,12 +161,16 @@ async function secretVectors() {
     ['a locator with one address', one],
     ['a locator with four addresses, in the URL form', `${BASE_URL}#${four}`],
     ['a locator with an address at each end of the range', encodeSecret(secrets[2], { port: 65535, addresses: ['0.0.0.0', '255.255.255.255'] })],
-    ['a locator version this build does not know, ignored so the format can grow', `${code}.${toBase64url(Uint8Array.of(2, 0xcb, 0x20, 10, 0, 0, 7, 9))}`],
+    ['a locator version this build does not know, ignored so the format can grow', `${code}.${toBase64url(Uint8Array.of(3, 0xcb, 0x20, 10, 0, 0, 7, 9))}`],
+    // Version 1's listeners speak the rendezvous a man in the middle holding
+    // the code can grind a SAS match against (core/rendezvous.js), so a
+    // version 1 locator is ignored and the code pairs over the relays.
+    ['a version 1 locator, ignored: its rendezvous did not commit to a key', `${code}.${toBase64url(Uint8Array.of(1, 0xcb, 0x20, 192, 168, 1, 20))}`],
     ['an unknown locator version of one byte', `${code}.${toBase64url(Uint8Array.of(0xff))}`],
-    ['a locator with no address', `${code}.${toBase64url(Uint8Array.of(1, 0xcb, 0x20))}`],
-    ['a locator with five addresses', `${code}.${toBase64url(Uint8Array.of(1, 0xcb, 0x20, ...Array(20).fill(10)))}`],
-    ['a locator cut mid-address', `${code}.${toBase64url(Uint8Array.of(1, 0xcb, 0x20, 192, 168, 1))}`],
-    ['a locator with port 0', `${code}.${toBase64url(Uint8Array.of(1, 0, 0, 192, 168, 1, 20))}`],
+    ['a locator with no address', `${code}.${toBase64url(Uint8Array.of(2, 0xcb, 0x20))}`],
+    ['a locator with five addresses', `${code}.${toBase64url(Uint8Array.of(2, 0xcb, 0x20, ...Array(20).fill(10)))}`],
+    ['a locator cut mid-address', `${code}.${toBase64url(Uint8Array.of(2, 0xcb, 0x20, 192, 168, 1))}`],
+    ['a locator with port 0', `${code}.${toBase64url(Uint8Array.of(2, 0, 0, 192, 168, 1, 20))}`],
     ['a locator one character long, which is no whole byte', `${code}.A`],
     ['a dot with no locator after it', `${code}.`],
     ['two locators', `${one}.${one.split('.').at(-1)}`],
@@ -190,7 +194,7 @@ async function secretVectors() {
   })
 
   return {
-    about: 'Secret -> topic and password (HKDF-SHA-256, salt "qrdrop/v1", info "topic" / "signal", base64url without padding), the code forms, and what decodeSecret accepts. A decode case has either `secret` and `locator` or `error` (fragment-only | not-a-code | malformed | malformed-locator). A code may end in `.` and a locator: base64url of a version byte, then for version 1 the port (u16, big-endian, nonzero) and 1 to 4 IPv4 addresses. Any other version decodes to locator null; a version 1 locator that does not parse is malformed-locator.',
+    about: 'Secret -> topic and password (HKDF-SHA-256, salt "qrdrop/v1", info "topic" / "signal", base64url without padding), the code forms, and what decodeSecret accepts. A decode case has either `secret` and `locator` or `error` (fragment-only | not-a-code | malformed | malformed-locator). A code may end in `.` and a locator: base64url of a version byte, then for version 2 the port (u16, big-endian, nonzero) and 1 to 4 IPv4 addresses. Any other version decodes to locator null, version 1 included (its listener speaks the rendezvous that did not commit to a key; see rendezvous.json); a version 2 locator that does not parse is malformed-locator.',
     salt: 'qrdrop/v1',
     base_url: BASE_URL,
     derive,
@@ -335,19 +339,21 @@ async function rendezvousVectors() {
     const dialler = await fixedKeypair(await labelled(`session ${n} guest key`))
     const nonce = (await labelled(`rendezvous ${n} nonce`)).slice(0, 16)
     const key = await rendezvousKey(secret)
+    const dialCommitment = await commitment(dialler.raw)
     cases.push({
       secret: hex(secret),
       rendezvous_key: hex(await deriveRendezvousKey(secret)),
       listen_public: hex(listener.raw),
       dial_public: hex(dialler.raw),
+      dial_commitment: hex(dialCommitment),
       hello: hex(nonce),
-      dial: hex(await sealDial(key, nonce, dialler.raw)),
-      listen: hex(await sealListen(key, nonce, dialler.raw, listener.raw)),
-      ok: hex(await sealOk(key, nonce, dialler.raw, listener.raw)),
+      commit: hex(await sealCommit(key, nonce, dialler.raw)),
+      listen: hex(await sealListen(key, nonce, dialCommitment, listener.raw)),
+      reveal: hex(await sealReveal(key, nonce, dialler.raw, listener.raw)),
     })
   }
   return {
-    about: 'The offline rendezvous (src/core/rendezvous.js). rendezvous_key = HKDF-SHA-256(ikm = the QR secret, salt "qrdrop/v1", info "lan-rendezvous"), 32 bytes. Four WebSocket binary messages: hello = a 16-byte nonce n (listener); dial = D || HMAC-SHA-256(key, "dial" || n || D) (dialler); listen = L || HMAC(key, "listen" || n || D || L) (listener); ok = HMAC(key, "ok" || n || D || L) (dialler). D and L are raw uncompressed P-256 public keys, 65 bytes; labels are ASCII. The keys are the session.json cases, the listener as host, and establishSession over them follows the ok.',
+    about: 'The offline rendezvous, version 2 (src/core/rendezvous.js; the locator\'s version byte is 2). rendezvous_key = HKDF-SHA-256(ikm = the QR secret, salt "qrdrop/v1", info "lan-rendezvous"), 32 bytes. dial_commitment C = SHA-256("qrdrop commit v1" || D). Four WebSocket binary messages: hello = a 16-byte nonce n (listener); commit = C || HMAC-SHA-256(key, "commit" || n || C) (dialler, 64 bytes); listen = L || HMAC(key, "listen2" || n || C || L) (listener, 97); reveal = D || HMAC(key, "reveal" || n || D || L) (dialler, 97), which the listener also checks hashes to C. The dialler sends only C until the listener has sent L, so a man in the middle holding the code cannot grind one key against the other to make the two SASes match. D and L are raw uncompressed P-256 public keys, 65 bytes; labels are ASCII. The keys are the session.json cases, the listener as host, and establishSession over them follows the reveal.',
     cases,
   }
 }

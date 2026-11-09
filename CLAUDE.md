@@ -697,14 +697,21 @@ shown a SAS never falls back.** `docs/notes/offline-pairing.md` is the design;
 messages, pinned by `test/vectors/rendezvous.json`. A listening port is open to the whole
 Wi-Fi before anyone pairs, which a relay room never is, so a listener that latched on the
 first key to arrive would let anyone on the network force a SAS mismatch and spend the
-one roll. Four things are load-bearing, and each was a decision rather than an accident:
+one roll. Five things are load-bearing, and each was a decision rather than an accident:
 
 - **The dialler races the addresses only as far as the nonce, and keys one connection.**
   Keying every address that answered gives each its own keypair, and a listener reachable
   at two addresses can finish on one while the dialler keeps the other: a false mismatch,
-  `docs/notes/pairing-race.md` again. Its `ok` goes out after the dial timeout is
+  `docs/notes/pairing-race.md` again. Its reveal goes out after the dial timeout is
   cleared, so the timeout cannot cut it half-sent while the listener latches on the whole.
-- **Paired means "sent ok" to the dialler and "checked ok" to the listener.** Before that
+- **The dialler commits to its key before the listener sends its own, and reveals it last.**
+  Message 2 is `commitment(D)`, not `D`, and the listener checks the revealed key against it.
+  The first version sent `D` in message 2, so someone holding the code could play the listener
+  to the real dialler, see `D`, and try listener keys offline until the SAS matched the one it
+  had already fixed with the real listener. Do not "simplify" message 2 back to carrying the
+  key. A version 1 locator is ignored rather than dialled, because dialling one puts this side in
+  that seat.
+- **Paired means "sent the reveal" to the dialler and "checked the reveal" to the listener.** Before that
   either side may go to the relays, since nothing has been shown. After it a failure is
   terminal. A host whose rooms have all failed keeps waiting on its listener, because no
   relay answering is exactly the network it is for (`with_every_relay_unreachable_the_listener_still_pairs`

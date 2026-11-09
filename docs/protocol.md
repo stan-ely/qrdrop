@@ -343,11 +343,25 @@ so the format can grow. The bare form stays valid for good.
   be found without the code, but a listening port is open to the whole
   network. So the first four messages on the WebSocket are a rendezvous keyed
   on `k_rv = HKDF(secret, "lan-rendezvous")`. The listener sends a 16-byte
-  nonce. The dialler answers with its ECDH key and an HMAC over both, and only
-  a valid MAC gets a reply. The listener sends its own key and a MAC over the
-  nonce and both keys, and the dialler sends a last MAC, `ok`. A stranger
-  without the code is closed with nothing latched and costs one handshake
-  slot, never a key. The MACs cover both public keys, so nobody on the path
+  nonce. The dialler answers with a commitment to its ECDH key,
+  `C = SHA-256("qrdrop commit v1" || D)`, and an HMAC over the nonce and
+  `C`, and only a valid MAC gets a reply. The listener sends its own key and
+  a MAC over the nonce, `C` and its key. The dialler then reveals its key
+  with a last MAC over the nonce and both keys, and the listener checks the
+  key against `C` as well. A stranger without the code is closed with
+  nothing latched and costs one handshake slot, never a key.
+- **The dialler commits before the listener reveals.** The MACs keep out
+  anyone without the code. Someone who holds it and sits on the path can
+  still run one rendezvous with each device, and wins if the two SASes
+  agree. If either device's key reached them before they had to send their
+  own to it, they could try key after key offline until the SASes matched,
+  which 24 bits does not survive. Here each of them is fixed before the other
+  is seen: the listener sends its key holding only the commitment, and the
+  dialler is bound to its key before it sees the listener's. This is the
+  rendezvous's second version, and the locator's version byte is 2. A version
+  1 locator, from npm 0.7.0 or app 1.4.0, is ignored and the code pairs over
+  the relays, because dialling its listener would put this side in the seat
+  the first version left open. The MACs cover both public keys, so nobody on the path
   can substitute one. That is stronger than the relay path, where catching a
   substitution is the SAS's job.
 - **The keys are the room's keys.** Both ends then run the same
@@ -355,7 +369,7 @@ so the format can grow. The bare form stays valid for good.
   session keys and the SAS come out of the same derivation as on every other
   pairing.
 - **One roll per secret, across two ways in.** The dialler counts itself
-  paired once it has sent `ok`, and the listener once it has checked it.
+  paired once it has sent its reveal, and the listener once it has checked it.
   Before that point either side may fall back to the relays, because nothing
   has been shown to anyone. After it, any failure is final, like a mismatch.
   The dialler races the addresses only as far as the nonce and keys a single

@@ -42,9 +42,13 @@ pub use frame::{
     MIN_FRAME_BYTES, Opened, TAG_BYTES, TYPE_CHUNK, TYPE_CONTROL, open, seal,
 };
 pub use pairing::{
-    BadPublicKey, Keypair, PICK_BYTES, PUBLIC_KEY_BYTES, Pairing, Role, SAS_TABLE, Sas,
+    BadPublicKey, COMMITMENT_BYTES, Keypair, PICK_BYTES, PUBLIC_KEY_BYTES, Pairing, Role, SAS_TABLE,
+    Sas, commitment,
 };
-pub use rendezvous::{KEYED_BYTES, MAC_BYTES, NONCE_BYTES, Nonce, PublicKey, RendezvousKey, nonce};
+pub use rendezvous::{
+    COMMIT_BYTES, Commitment, KEYED_BYTES, MAC_BYTES, NONCE_BYTES, Nonce, PublicKey, RendezvousKey,
+    nonce,
+};
 pub use transfer::{
     ChunkRequest, Error, Event, FileOffer, PAUSE_AT, PAUSE_TIMEOUT, RESUME_AT, Session, UsageError,
     chunk_count,

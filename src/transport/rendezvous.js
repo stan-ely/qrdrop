@@ -11,7 +11,7 @@
  * a channel, which is the transport seam doing its job.
  *
  * ONE ROLL PER SECRET. The dialler counts itself paired once it has sent
- * `ok`; the listener only once it has checked one. Before that point either
+ * its reveal; the listener only once it has checked one. Before that point either
  * may give up and go to the relays, and nothing was shown to anyone. After
  * it, a failure is terminal like a mismatch, because a SAS may be on a
  * screen. That is why the dialler races only the connect and the nonce and
@@ -26,10 +26,10 @@
  * acceptRendezvous over the connections its shell's relay hands the page.
  */
 
-import { createEphemeralKeypair, exportPublicKey, establishSession } from '../core/session.js'
+import { COMMITMENT_BYTES, createEphemeralKeypair, exportPublicKey, establishSession } from '../core/session.js'
 import {
   NONCE_BYTES, createNonce, rendezvousKey,
-  sealDial, openDial, sealListen, openListen, sealOk, openOk,
+  sealCommit, openCommit, sealListen, openListen, sealReveal, openReveal,
 } from '../core/rendezvous.js'
 import { createLanChannel } from './channel.js'
 import { isPrivateAddress } from './room.js'
@@ -46,7 +46,7 @@ import { isPrivateAddress } from './room.js'
  */
 export const DIAL_TIMEOUT_MS = 3000
 
-/** Per connection on the listener, from the upgrade to a checked `ok`. */
+/** Per connection on the listener, from the upgrade to a checked reveal. */
 export const HANDSHAKE_TIMEOUT_MS = 5000
 
 /**
@@ -122,8 +122,9 @@ export function nextMessage(socket) {
 
 /**
  * The listener's end, on one connection. Resolves with the session once the
- * dialler's `ok` has checked, and with null for anything else: a stranger,
- * a wrong code, a dialler that went away before its `ok`. The caller closes
+ * dialler's reveal has checked against its commitment, and with null for anything else: a stranger,
+ * a wrong code, a dialler that went away before its reveal, or one whose
+ * revealed key is not the one it committed to. The caller closes
  * the socket on null, and keeps listening.
  *
  * The keypair is generated only after the dial message verifies, and per
@@ -140,14 +141,17 @@ export async function answerRendezvous(socket, secret, key) {
   socket.send(nonce)
   const dialMessage = await nextMessage(socket)
   if (!dialMessage) return null
-  const dialPublic = await openDial(key, nonce, dialMessage)
-  if (!dialPublic) return null
+  const dialCommitment = await openCommit(key, nonce, dialMessage)
+  if (!dialCommitment) return null
 
+  // L goes out holding only the dialler's commitment. That order is the
+  // defence against a key-grinding man in the middle (core/rendezvous.js).
   const keypair = await createEphemeralKeypair()
   const listenPublic = await exportPublicKey(keypair)
-  socket.send(await sealListen(key, nonce, dialPublic, listenPublic))
-  const ok = await nextMessage(socket)
-  if (!ok || !await openOk(key, nonce, dialPublic, listenPublic, ok)) return null
+  socket.send(await sealListen(key, nonce, dialCommitment, listenPublic))
+  const reveal = await nextMessage(socket)
+  const dialPublic = reveal && await openReveal(key, nonce, dialCommitment, listenPublic, reveal)
+  if (!dialPublic) return null
 
   return establishSession({ keypair, peerPublicRaw: dialPublic, secret, role: 'host' })
 }
@@ -168,8 +172,8 @@ export function dialableAddresses(locator) {
 
 /**
  * The dialler's end: every address in the locator at once for the nonce, then
- * the handshake on the first to answer. Resolves with a room once `ok` has
- * gone out, or null within DIAL_TIMEOUT_MS when nobody holding the code
+ * the handshake on the first to answer. Resolves with a room once the
+ * reveal has gone out, or null within DIAL_TIMEOUT_MS when nobody holding the code
  * answered -- the cue to try the relays.
  *
  * @param {object} args
@@ -231,9 +235,11 @@ export async function dialRendezvous({ locator, secret, dial, timeoutMs = DIAL_T
     const { socket, nonce, addr } = won
     const keypair = await createEphemeralKeypair()
     const dialPublic = await exportPublicKey(keypair)
-    socket.send(await sealDial(key, nonce, dialPublic))
+    // The commitment, not the key: D stays off the wire until L is on it.
+    const sealed = await sealCommit(key, nonce, dialPublic)
+    socket.send(sealed)
     const reply = await nextMessage(socket)
-    const listenPublic = reply && await openListen(key, nonce, dialPublic, reply)
+    const listenPublic = reply && await openListen(key, nonce, sealed.slice(0, COMMITMENT_BYTES), reply)
     if (!listenPublic || expired) {
       socket.close()
       return null
@@ -248,10 +254,10 @@ export async function dialRendezvous({ locator, secret, dial, timeoutMs = DIAL_T
   open.clear()
 
   // Past this send the dialler is paired, and a failure is terminal: the
-  // listener may already hold the `ok` and be showing its SAS. A WebSocket
-  // send queues the whole message or nothing, so there is no half-sent `ok`
-  // for a timeout to cut, which is why it stays outside the timer.
-  socket.send(await sealOk(key, nonce, dialPublic, listenPublic))
+  // listener may already hold the reveal and be showing its SAS. A WebSocket
+  // send queues the whole message or nothing, so there is no half-sent
+  // reveal for a timeout to cut, which is why it stays outside the timer.
+  socket.send(await sealReveal(key, nonce, dialPublic, listenPublic))
   const session = await establishSession({ keypair, peerPublicRaw: listenPublic, secret, role: 'guest' })
   return createSocketRoom({ session, socket, peer: addr })
 }

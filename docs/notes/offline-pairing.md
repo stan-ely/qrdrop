@@ -132,10 +132,10 @@ but its reply is lost, so the dialler gives up and goes to the relays.
 
 The rule is: **a side may fall back only if it has not shown a SAS. Once it has, any failure is
 terminal**, exactly like a mismatch.
-- The listener shows the SAS only after step 4's `ok`.
-- The dialler shows it after sending `ok`.
-- Before `ok`, a listener whose socket dies unlatches and keeps waiting. Its relay attempts stay
-  up until `ok` arrives, rather than being torn down at the latch.
+- The listener shows the SAS only after step 4 (`ok` in version 1, the reveal in version 2).
+- The dialler shows it after sending step 4.
+- Before step 4, a listener whose socket dies unlatches and keeps waiting. Its relay attempts stay
+  up until step 4 arrives, rather than being torn down at the latch.
 
 Every pairing that reaches a person's screen is still the only one that secret gets. A pairing
 that never got that far was not a roll.
@@ -207,7 +207,10 @@ This is most of the work, and it is the part the plan before this note underesti
     - **The four messages** are `src/core/rendezvous.js`, ported to `qrdrop-protocol`'s
       `rendezvous.rs` and pinned by `test/vectors/rendezvous.json` (`2b82ae1`). Each message is
       one fixed-length binary WebSocket message: hello 16 bytes, dial and listen 97, ok 32. The
-      labels are ASCII `dial`, `listen` and `ok`.
+      labels are ASCII `dial`, `listen` and `ok`. **Superseded by version 2** (locator
+      version byte 2): the dialler sends a commitment to its key in place of the key (commit, 64
+      bytes), and reveals the key in step 4 (reveal, 97), so neither side's key reaches someone
+      holding the code before that someone has fixed its own. `docs/protocol.md` has it.
     - **The dialler races only the hello and keys one connection**, which this note did not
       say and has to. Keying every address that answered gives each connection its own
       keypair, and a listener reachable at two addresses could finish on one while the dialler

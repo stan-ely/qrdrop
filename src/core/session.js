@@ -53,6 +53,39 @@ export async function exportPublicKey(keypair) {
   return new Uint8Array(await crypto.subtle.exportKey('raw', keypair.publicKey))
 }
 
+/** The commitment's domain label (`commitment` below). */
+const COMMIT_LABEL = enc.encode('qrdrop commit v1')
+
+/** The commitment's length: a SHA-256. */
+export const COMMITMENT_BYTES = 32
+
+/**
+ * A binding, hiding commitment to a public key: SHA-256("qrdrop commit v1" ||
+ * raw key). It is sent before the key itself, so that whoever reveals second
+ * is already bound to their key when they learn the other's.
+ *
+ * That ordering is what makes the SAS's 24 bits worth 24 bits. Without it, a
+ * man in the middle who holds the code and sees one victim's key before
+ * sending its own can try key after key offline -- a point addition, an ECDH
+ * and a few hashes each, 2^24 of them in a few core-seconds -- until the SAS
+ * it shows that victim equals the one it already fixed with the other. The
+ * user's one roll per secret does nothing against that, because the rolling
+ * happens before anything is shown. docs/protocol.md has where each path
+ * sends its commitment and when it reveals.
+ *
+ * No nonce: the key is a point from a fresh random scalar, so the hash hides
+ * it. The label keeps it from ever reading as another hash in this protocol.
+ *
+ * @param {Bytes} publicRaw A raw uncompressed P-256 point, 65 bytes.
+ * @returns {Promise<Bytes>}
+ */
+export async function commitment(publicRaw) {
+  const input = new Uint8Array(COMMIT_LABEL.length + publicRaw.length)
+  input.set(COMMIT_LABEL)
+  input.set(publicRaw, COMMIT_LABEL.length)
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', input))
+}
+
 /**
  * @param {Bytes} raw Untrusted: this arrived from the peer.
  * @returns {Promise<CryptoKey>}
