@@ -35,7 +35,7 @@
 //! it ignores as a type it does not know, and never sends one, so a Rust
 //! sender talking to it settles at Accept as if the path did not exist.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 /// The QUIC stream closed while it was carrying the file. LAN_CLOSED's
@@ -159,6 +159,7 @@ pub(crate) use endpoint::*;
 #[cfg(feature = "quic")]
 mod endpoint {
     use std::io;
+    use std::net::Ipv4Addr;
     use std::sync::Arc;
 
     use futures_util::StreamExt;
