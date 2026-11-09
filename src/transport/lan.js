@@ -238,6 +238,13 @@ export function createLanSocket(raw) {
   return {
     socket,
     deliver(bytes) {
+      // A closed socket's messages go nowhere and are not held: nothing
+      // will ever take them, and holding them is memory a stranger who
+      // failed the handshake could go on filling. `isClosed` and not
+      // `raw.isOpen()`: a page's WebSocket reads CLOSING as soon as the
+      // peer's close frame lands, while the messages that came before it may
+      // still be queued for dispatch, and those are the peer's last frames.
+      if (isClosed) return
       if (handler) return handler(bytes)
       if (held.length < HELD_LIMIT) held.push(bytes)
       else raw.close()

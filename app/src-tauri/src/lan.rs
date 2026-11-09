@@ -67,7 +67,7 @@ const HANDSHAKE: Duration = Duration::from_secs(5);
 /// Handshakes run at once. They used to run one at a time, and a stranger
 /// who connected and said nothing held the port for HANDSHAKE, longer than
 /// the peer waits to be answered, so the peer never got in.
-const MAX_HANDSHAKES: usize = 32;
+const MAX_HANDSHAKES: usize = qrdrop_session::admit::MAX_HANDSHAKES;
 
 /// Whether listening is quiet here. Mirrors node/lan.js for the CLI: Android
 /// and Linux have no per-application prompt for an inbound connection. Windows
@@ -304,26 +304,36 @@ enum Reply {
     Now(Option<[u8; TOKEN_BYTES]>),
 }
 
-/// Takes connections, up to MAX_HANDSHAKES at once, until one presents the
-/// token, and returns it.
+/// Takes connections, up to MAX_HANDSHAKES at once and `per_source` from one
+/// address, until one presents the token, and returns it. At the limit the
+/// oldest handshake is cut for the newcomer (qrdrop_session's `admit` says
+/// why it is not the newcomer that is refused).
 async fn authenticated(
     listener: &TcpListener,
     token: [u8; TOKEN_BYTES],
     reply: Reply,
+    per_source: usize,
 ) -> Option<WebSocketStream<TcpStream>> {
     use futures_util::stream::FuturesUnordered;
+    use qrdrop_session::admit::{ACCEPT_BACKOFF, Admission};
 
+    let mut slots = Admission::new(MAX_HANDSHAKES, per_source);
     let mut pending = FuturesUnordered::new();
     loop {
         tokio::select! {
             r = listener.accept() => {
-                let (tcp, _) = r.ok()?;
-                if pending.len() < MAX_HANDSHAKES {
-                    pending.push(tokio::time::timeout(HANDSHAKE, handshake(tcp, token, reply)));
+                let Ok((tcp, from)) = r else {
+                    tokio::time::sleep(ACCEPT_BACKOFF).await;
+                    continue;
+                };
+                let shake = tokio::time::timeout(HANDSHAKE, handshake(tcp, token, reply));
+                if let Some(admitted) = slots.admit(from.ip(), shake) {
+                    pending.push(admitted);
                 }
             }
-            Some(r) = pending.next(), if !pending.is_empty() => {
-                if let Ok(Some(ws)) = r {
+            Some((id, r)) = pending.next(), if !pending.is_empty() => {
+                slots.finished(id);
+                if let Some(Ok(Some(ws))) = r {
                     return Some(ws);
                 }
             }
@@ -364,8 +374,10 @@ async fn relay(
     answer: Option<[u8; TOKEN_BYTES]>,
 ) {
     let (page, peer) = tokio::join!(
-        authenticated(&local, token, Reply::Later),
-        authenticated(&lan, token, Reply::Now(answer)),
+        // Every page socket comes from 127.0.0.1, and so does any local
+        // stranger, so a per-source cap there would be a cap on the page.
+        authenticated(&local, token, Reply::Later, MAX_HANDSHAKES),
+        authenticated(&lan, token, Reply::Now(answer), qrdrop_session::admit::PER_SOURCE_HANDSHAKES),
     );
     // Both listeners close here: one connection each, and no more.
     drop(lan);
@@ -385,12 +397,25 @@ async fn relay(
 /// socket.
 ///
 /// The page keeps at most `MAX_HANDSHAKES` handshakes running, so it is the
-/// page that bounds them; this side bounds what it holds, upgrades in flight
-/// and peers waiting for a page socket together, at the same number, and a
-/// peer that has waited `HANDSHAKE` is dropped rather than handed over late.
+/// page that bounds them; this side bounds what it holds at the same number,
+/// upgrades in flight and peers waiting for a page socket each, cutting the
+/// oldest rather than refusing the newest and holding no more than
+/// `PER_SOURCE_HANDSHAKES` from one address, and a peer that has waited
+/// `HANDSHAKE` is dropped rather than handed over late.
+///
+/// What this cannot stop: every handoff costs the page a fresh socket to
+/// this relay, which took 1.6 to 2.2 s to open on an emulator, so a stranger
+/// on several addresses can still queue arrivals faster than the page takes
+/// them. The fix for that is the page keeping more sockets open ahead, and
+/// it is recorded as open rather than claimed here.
 async fn hand_over(lan: TcpListener, local: TcpListener, token: [u8; TOKEN_BYTES]) {
     use futures_util::stream::FuturesUnordered;
+    use qrdrop_session::admit::{ACCEPT_BACKOFF, Admission, PER_SOURCE_HANDSHAKES};
 
+    // The page's sockets all come from 127.0.0.1, as a local stranger's
+    // would, so they are cut oldest first with no per-source share.
+    let mut page_slots = Admission::new(MAX_HANDSHAKES, MAX_HANDSHAKES);
+    let mut upgrade_slots = Admission::new(MAX_HANDSHAKES, PER_SOURCE_HANDSHAKES);
     let mut pages = FuturesUnordered::new();
     let mut upgrades = FuturesUnordered::new();
     let mut idle: VecDeque<WebSocketStream<TcpStream>> = VecDeque::new();
@@ -398,30 +423,50 @@ async fn hand_over(lan: TcpListener, local: TcpListener, token: [u8; TOKEN_BYTES
     loop {
         tokio::select! {
             r = local.accept() => {
-                let Ok((tcp, _)) = r else { return };
-                if pages.len() < MAX_HANDSHAKES {
-                    pages.push(tokio::time::timeout(HANDSHAKE, handshake(tcp, token, Reply::Later)));
+                let Ok((tcp, from)) = r else {
+                    tokio::time::sleep(ACCEPT_BACKOFF).await;
+                    continue;
+                };
+                let shake = tokio::time::timeout(HANDSHAKE, handshake(tcp, token, Reply::Later));
+                if let Some(admitted) = page_slots.admit(from.ip(), shake) {
+                    pages.push(admitted);
                 }
             }
             r = lan.accept() => {
-                let Ok((tcp, from)) = r else { return };
+                let Ok((tcp, from)) = r else {
+                    tokio::time::sleep(ACCEPT_BACKOFF).await;
+                    continue;
+                };
                 // The locator carries IPv4 only, so a peer reaching this any
                 // other way is not one the code sent.
                 let IpAddr::V4(ip) = from.ip() else { continue };
-                if upgrades.len() + arrived.len() < MAX_HANDSHAKES {
-                    upgrades.push(tokio::time::timeout(HANDSHAKE, async move {
-                        let _ = tcp.set_nodelay(true);
-                        tokio_tungstenite::accept_async(tcp).await.ok().map(|ws| (ws, ip))
-                    }));
+                // Its share counts the connections it has waiting for a page
+                // as well as those still upgrading.
+                if arrived.iter().filter(|(_, at, _)| *at == ip).count() >= PER_SOURCE_HANDSHAKES {
+                    continue;
+                }
+                let upgrade = tokio::time::timeout(HANDSHAKE, async move {
+                    let _ = tcp.set_nodelay(true);
+                    tokio_tungstenite::accept_async(tcp).await.ok().map(|ws| (ws, ip))
+                });
+                if let Some(admitted) = upgrade_slots.admit(from.ip(), upgrade) {
+                    upgrades.push(admitted);
                 }
             }
-            Some(r) = pages.next(), if !pages.is_empty() => {
-                if let Ok(Some(ws)) = r {
+            Some((id, r)) = pages.next(), if !pages.is_empty() => {
+                page_slots.finished(id);
+                if let Some(Ok(Some(ws))) = r {
                     idle.push_back(ws);
                 }
             }
-            Some(r) = upgrades.next(), if !upgrades.is_empty() => {
-                if let Ok(Some((ws, ip))) = r {
+            Some((id, r)) = upgrades.next(), if !upgrades.is_empty() => {
+                upgrade_slots.finished(id);
+                if let Some(Ok(Some((ws, ip)))) = r {
+                    // Full, the oldest waiting is dropped for this one, for
+                    // the reason the handshakes are.
+                    if arrived.len() >= MAX_HANDSHAKES {
+                        arrived.pop_front();
+                    }
                     arrived.push_back((ws, ip, Instant::now()));
                 }
             }

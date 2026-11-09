@@ -28,7 +28,7 @@ import { networkInterfaces } from 'node:os'
 import { createLanSocket, serverHandshake } from '../transport/lan.js'
 import { isPrivateAddress } from '../transport/room.js'
 import {
-  HANDSHAKE_TIMEOUT_MS, LOCATOR_ADDRESSES, MAX_HANDSHAKES,
+  HANDSHAKE_TIMEOUT_MS, LOCATOR_ADDRESSES, MAX_HANDSHAKES, PER_SOURCE_HANDSHAKES,
   answerRendezvous, createSocketRoom,
 } from '../transport/rendezvous.js'
 import { rendezvousKey } from '../core/rendezvous.js'
@@ -36,6 +36,8 @@ import { rendezvousKey } from '../core/rendezvous.js'
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 const MAX_MESSAGE = 64 * 1024
 const HANDSHAKE_MS = 5000
+/** How long a closed socket waits for the peer's FIN before it is destroyed. */
+const CLOSE_GRACE_MS = 1000
 
 /**
  * This machine's private IPv4 addresses, for the offer. Loopback and link-
@@ -104,7 +106,17 @@ function adopt(tcp, head) {
     tcp.uncork()
   }
 
-  /** @param {number} code */
+  /**
+   * Sends a close frame and FIN, then destroys the socket CLOSE_GRACE_MS
+   * later whatever the other end does. `end()` alone only half-closes: the
+   * read side stays open for as long as the peer declines to send its own
+   * FIN, and that was a stranger's way in. One who failed the handshake kept
+   * streaming, every message went on being parsed and held, and the
+   * connection no longer counted against the handshake cap, so each one was
+   * 64 MiB and a file descriptor for as long as the stranger liked.
+   *
+   * @param {number} code
+   */
   const sendClose = code => {
     if (closeSent) return
     closeSent = true
@@ -112,6 +124,7 @@ function adopt(tcp, head) {
     body.writeUInt16BE(code, 0)
     write(0x8, body)
     tcp.end()
+    setTimeout(() => tcp.destroy(), CLOSE_GRACE_MS).unref()
   }
 
   const { socket, deliver, closed } = createLanSocket({
@@ -140,6 +153,10 @@ function adopt(tcp, head) {
 
   /** @param {Buffer} chunk */
   const onData = chunk => {
+    // Nothing after our close is read, not even a ping: the socket is
+    // finished with, and what follows is either the peer's own close or
+    // bytes nobody will act on.
+    if (closeSent) return
     buf = buf.length ? Buffer.concat([buf, chunk]) : chunk
     for (;;) {
       if (buf.length < 2) return
@@ -209,10 +226,11 @@ function adopt(tcp, head) {
  *
  * Shared by the two listeners below, which differ only in what a dialler has
  * to prove. A connection that fails, or takes longer than `timeoutMs`, is
- * closed and costs nothing more. Past `maxPending` at once, a new one is
- * refused at the upgrade rather than queued, so a stranger hammering the port
- * holds a bounded number of slots and the real peer finds one free as soon
- * as any of theirs times out.
+ * closed and costs nothing more. At `maxPending` at once the oldest is cut to
+ * make room, and a source already holding `perSource` is refused, which is
+ * transport/rendezvous.js's MAX_HANDSHAKES argument: the newcomer is the
+ * likeliest to be the real peer, and refusing it is what let a stranger with
+ * 32 silent connections keep that peer out for good.
  *
  * @template T
  * @param {object} args
@@ -223,11 +241,13 @@ function adopt(tcp, head) {
  * @param {() => string[]} args.addresses
  * @param {number} args.timeoutMs
  * @param {number} args.maxPending
+ * @param {number} args.perSource
  * @returns {Promise<{ port: number, addrs: string[], accepted: Promise<T>, close: () => void }>}
  */
-async function listenOnce({ handshake, host, port, addresses, timeoutMs, maxPending }) {
-  /** @type {Set<import('node:net').Socket>} */
-  const pending = new Set()
+async function listenOnce({ handshake, host, port, addresses, timeoutMs, maxPending, perSource }) {
+  // Insertion-ordered, so the first key is the oldest handshake.
+  /** @type {Map<import('node:net').Socket, string>} */
+  const pending = new Map()
   let done = false
 
   /** @type {(value: T) => void} */
@@ -248,24 +268,34 @@ async function listenOnce({ handshake, host, port, addresses, timeoutMs, maxPend
 
   server.on('upgrade', (req, tcp, head) => {
     const key = req.headers['sec-websocket-key']
+    const sock = /** @type {import('node:net').Socket} */ (tcp)
+    // An IPv4 peer on a dual-stack socket reads as ::ffff:a.b.c.d.
+    const from = (sock.remoteAddress ?? '').replace(/^::ffff:/, '')
+    let fromHere = 0
+    for (const source of pending.values()) if (source === from) fromHere++
     if (done
-      || pending.size >= maxPending
+      || fromHere >= perSource
       || String(req.headers.upgrade).toLowerCase() !== 'websocket'
       || req.headers['sec-websocket-version'] !== '13'
       || typeof key !== 'string') {
-      tcp.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
+      // destroy() rather than end(): a refused stranger is owed nothing, and
+      // a half-closed socket is one it can go on writing into.
+      sock.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
+      sock.destroy()
       return
+    }
+    if (pending.size >= maxPending) {
+      const [oldest] = pending.keys()
+      pending.delete(oldest)
+      oldest.destroy()
     }
     const acceptKey = createHash('sha1').update(key + GUID).digest('base64')
     tcp.write('HTTP/1.1 101 Switching Protocols\r\n'
       + 'Upgrade: websocket\r\nConnection: Upgrade\r\n'
       + `Sec-WebSocket-Accept: ${acceptKey}\r\n\r\n`)
 
-    const sock = /** @type {import('node:net').Socket} */ (tcp)
-    pending.add(sock)
+    pending.set(sock, from)
     const socket = adopt(sock, head)
-    // An IPv4 peer on a dual-stack socket reads as ::ffff:a.b.c.d.
-    const from = (sock.remoteAddress ?? '').replace(/^::ffff:/, '')
     const timer = setTimeout(() => sock.destroy(), timeoutMs)
     handshake(socket, from).catch(() => null).then(won => {
       clearTimeout(timer)
@@ -275,7 +305,7 @@ async function listenOnce({ handshake, host, port, addresses, timeoutMs, maxPend
       if (won === null || done || !socket.open) return socket.close()
       done = true
       server.close()
-      for (const other of pending) other.destroy()
+      for (const other of pending.keys()) other.destroy()
       pending.clear()
       resolveAccepted(won)
     })
@@ -297,7 +327,7 @@ async function listenOnce({ handshake, host, port, addresses, timeoutMs, maxPend
     accepted,
     close() {
       server.close()
-      for (const sock of pending) sock.destroy()
+      for (const sock of pending.keys()) sock.destroy()
       pending.clear()
       if (!done) {
         done = true
@@ -318,16 +348,22 @@ async function listenOnce({ handshake, host, port, addresses, timeoutMs, maxPend
  * @param {string} [args.host]
  * @param {number} [args.port] 0 picks a free one.
  * @param {() => string[]} [args.addresses] Overridable for tests.
+ * @param {number} [args.limit] Handshakes at once (MAX_HANDSHAKES).
+ * @param {number} [args.perSource] Of those, from one address (PER_SOURCE_HANDSHAKES).
  * @returns {Promise<LanListener>}
  */
-export function listenLan({ token, answer, host = '0.0.0.0', port = 0, addresses = lanAddresses }) {
+export function listenLan({
+  token, answer, host = '0.0.0.0', port = 0, addresses = lanAddresses,
+  limit = MAX_HANDSHAKES, perSource = PER_SOURCE_HANDSHAKES,
+}) {
   return listenOnce({
     handshake: socket => serverHandshake(socket, token, HANDSHAKE_MS, answer),
     host,
     port,
     addresses,
     timeoutMs: HANDSHAKE_MS,
-    maxPending: MAX_HANDSHAKES,
+    maxPending: limit,
+    perSource,
   })
 }
 
@@ -345,9 +381,14 @@ export function listenLan({ token, answer, host = '0.0.0.0', port = 0, addresses
  * @param {string} [args.host]
  * @param {number} [args.port]
  * @param {() => string[]} [args.addresses] Overridable for tests.
+ * @param {number} [args.limit] Handshakes at once (MAX_HANDSHAKES).
+ * @param {number} [args.perSource] Of those, from one address (PER_SOURCE_HANDSHAKES).
  * @returns {Promise<OfflineListener>}
  */
-export async function listenOffline({ secret, host = '0.0.0.0', port = 0, addresses = lanAddresses }) {
+export async function listenOffline({
+  secret, host = '0.0.0.0', port = 0, addresses = lanAddresses,
+  limit = MAX_HANDSHAKES, perSource = PER_SOURCE_HANDSHAKES,
+}) {
   const key = await rendezvousKey(secret)
   const listener = await listenOnce({
     handshake: async (socket, from) => {
@@ -358,7 +399,8 @@ export async function listenOffline({ secret, host = '0.0.0.0', port = 0, addres
     port,
     addresses: () => addresses().slice(0, LOCATOR_ADDRESSES),
     timeoutMs: HANDSHAKE_TIMEOUT_MS,
-    maxPending: MAX_HANDSHAKES,
+    maxPending: limit,
+    perSource,
   })
   const locator = listener.addrs.length ? { port: listener.port, addresses: listener.addrs } : null
   return { ...listener, locator }

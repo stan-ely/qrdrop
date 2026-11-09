@@ -17,6 +17,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "lan-listen")]
+pub mod admit;
 mod carrier;
 pub mod io;
 pub mod lan;

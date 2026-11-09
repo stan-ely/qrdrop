@@ -33,6 +33,7 @@ import { fromBytes } from '../src/core/source.js'
 import { CHUNK_SIZE } from '../src/core/frame.js'
 import { generateSecret, deriveTopic, derivePassword } from '../src/core/secret.js'
 import { fakeNetwork } from './helpers/fake-network.mjs'
+import { rawUpgrade, maskedBinary, closesWithin } from './helpers/raw-ws.mjs'
 
 test('the listener is a quiet side, the receiver when both are, and nobody when neither is', () => {
   assert.equal(chooseListener('quiet', 'quiet'), 'receiver')
@@ -503,4 +504,28 @@ test('closing a listener nobody reached settles its accepted promise', async () 
   const listener = await listenLan({ token: new Uint8Array(16), host: '127.0.0.1', addresses: () => [] })
   listener.close()
   await assert.rejects(listener.accepted, /Stopped listening/)
+})
+
+test('the Node listener disconnects a stranger who fails the token and goes on writing', async () => {
+  // A failed handshake used to end() the socket and stop there, which closes
+  // only our half: a stranger that never sent its own FIN kept the read side
+  // open and every message it wrote was parsed and held, 64 MiB and a file
+  // descriptor per connection, none of them counted against the handshake cap.
+  const token = crypto.getRandomValues(new Uint8Array(16))
+  const listener = await listenLan({ token, host: '127.0.0.1', addresses: () => ['127.0.0.1'] })
+  try {
+    const { socket, status } = await rawUpgrade(listener.port, { allowHalfOpen: true })
+    assert.match(status, / 101 /)
+    socket.write(maskedBinary(new Uint8Array(16)))
+    const junk = maskedBinary(new Uint8Array(60 * 1024))
+    const writing = setInterval(() => { if (!socket.destroyed) socket.write(junk) }, 10)
+    try {
+      assert.equal(await closesWithin(socket, 3000), true, 'the stranger was left connected')
+    } finally {
+      clearInterval(writing)
+      socket.destroy()
+    }
+  } finally {
+    listener.close()
+  }
 })

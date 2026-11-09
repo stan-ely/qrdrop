@@ -51,10 +51,25 @@ export const HANDSHAKE_TIMEOUT_MS = 5000
 
 /**
  * Connections a listener runs the handshake on at once. A stranger costs a
- * slot for at most HANDSHAKE_TIMEOUT_MS and never a key, and past this they
- * are turned away at the door rather than queued.
+ * slot for at most HANDSHAKE_TIMEOUT_MS and never a key. Past this the
+ * OLDEST handshake is cut to make room, and the newcomer is never the one
+ * turned away. Refusing the newcomer was the first design, and it handed the
+ * port to anyone who kept 32 silent connections open and reopened each as it
+ * timed out: the real dialler, arriving into a full house, was refused every
+ * time, and on a network with no internet nothing else could pair. Evicting
+ * the oldest makes a stranger churn the whole table within the few
+ * milliseconds an honest handshake takes, and PER_SOURCE_HANDSHAKES makes
+ * that need many addresses.
  */
 export const MAX_HANDSHAKES = 32
+
+/**
+ * Handshakes one source address may hold at once; past it a newcomer from
+ * that address is refused. Eight because an honest lan.js dialler opens one
+ * connection per offered address, up to its MAX_ADDRS of 8, and every one of
+ * them can route to the same listener from the same source.
+ */
+export const PER_SOURCE_HANDSHAKES = 8
 
 /** What a locator carries, and so what a listener offers. */
 export const LOCATOR_ADDRESSES = 4
@@ -251,10 +266,12 @@ export async function dialRendezvous({ locator, secret, dial, timeoutMs = DIAL_T
  *
  * node/lan-server.js's listenOffline keeps the same rules with a server
  * that pushes: at most `limit` handshakes at once, each cut at `timeoutMs`,
- * and one win. Here the bound is kept by asking: up to `spare` calls to
- * `arrivals()` are outstanding, and handshakes running plus asks outstanding
- * never pass `limit`, so the relay holds the rest, and drops them past its
- * own cap.
+ * at most `perSource` of them from one address, and one win. `spare` calls
+ * to `arrivals()` are always outstanding, even at the limit, and an arrival
+ * into a full house cuts the oldest handshake rather than waiting behind it
+ * (MAX_HANDSHAKES says why). This used to stop asking at the limit, which
+ * left the relay holding the real peer behind 32 silent strangers until its
+ * own cap dropped it.
  *
  * `arrivals` resolves null once the source has ended, which ends the
  * listener as a failure unless it already won.
@@ -265,14 +282,17 @@ export async function dialRendezvous({ locator, secret, dial, timeoutMs = DIAL_T
  * @param {number} [args.limit]
  * @param {number} [args.timeoutMs]
  * @param {number} [args.spare] Arrivals asked for ahead of need (SPARE_ARRIVALS).
+ * @param {number} [args.perSource] Handshakes one address may hold (PER_SOURCE_HANDSHAKES).
  * @returns {{ accepted: Promise<PairedRoom>, close: () => void }}
  */
 export function acceptRendezvous({
   secret, arrivals, limit = MAX_HANDSHAKES, timeoutMs = HANDSHAKE_TIMEOUT_MS, spare = SPARE_ARRIVALS,
+  perSource = PER_SOURCE_HANDSHAKES,
 }) {
   const keyed = rendezvousKey(secret)
-  /** @type {Set<LanSocket>} */
-  const running = new Set()
+  // Insertion-ordered, so the first key is the oldest handshake.
+  /** @type {Map<LanSocket, string>} */
+  const running = new Map()
   let asking = 0
   let done = false
 
@@ -291,7 +311,7 @@ export function acceptRendezvous({
   const end = error => {
     if (done) return
     done = true
-    for (const socket of running) socket.close()
+    for (const socket of running.keys()) socket.close()
     running.clear()
     rejectAccepted(error)
   }
@@ -301,7 +321,15 @@ export function acceptRendezvous({
    * @param {string} from
    */
   const handshake = async (socket, from) => {
-    running.add(socket)
+    let fromHere = 0
+    for (const source of running.values()) if (source === from) fromHere++
+    if (fromHere >= perSource) return socket.close()
+    if (running.size >= limit) {
+      const [oldest] = running.keys()
+      running.delete(oldest)
+      oldest.close()
+    }
+    running.set(socket, from)
     const timer = setTimeout(() => socket.close(), timeoutMs)
     /** @type {SessionKeys | null} */
     let session = null
@@ -317,13 +345,13 @@ export function acceptRendezvous({
       return ask()
     }
     done = true
-    for (const other of running) other.close()
+    for (const other of running.keys()) other.close()
     running.clear()
     resolveAccepted(createSocketRoom({ session, socket, peer: from }))
   }
 
   const ask = () => {
-    while (!done && asking < spare && running.size + asking < limit) {
+    while (!done && asking < spare) {
       asking++
       arrivals().then(arrived => {
         asking--

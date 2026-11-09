@@ -52,10 +52,10 @@ use crate::pair::Paired;
 pub const DIAL_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long the listener gives one connection to finish all four messages.
 pub const HANDSHAKE_TIMEOUT: Duration = crate::lan::HANDSHAKE_TIMEOUT;
-/// Handshakes the listener runs at once; past it a connection is closed
-/// unread.
+/// Handshakes the listener runs at once; past it the oldest is cut
+/// ([`crate::admit`] says why it is not the newcomer).
 #[cfg(feature = "lan-listen")]
-pub const MAX_HANDSHAKES: usize = 32;
+pub const MAX_HANDSHAKES: usize = crate::admit::MAX_HANDSHAKES;
 /// The most addresses a locator carries, as its encoding allows.
 #[cfg(feature = "lan-listen")]
 const LOCATOR_ADDRESSES: usize = 4;
@@ -134,20 +134,23 @@ impl OfflineListener {
     }
 
     pub(crate) async fn accept_met(self, secret: &Secret) -> Option<Met> {
+        let mut slots = crate::admit::Admission::new(MAX_HANDSHAKES, crate::admit::PER_SOURCE_HANDSHAKES);
         let mut pending = FuturesUnordered::new();
         loop {
             tokio::select! {
                 r = self.listener.accept() => {
-                    let (tcp, from) = r.ok()?;
-                    if pending.len() < MAX_HANDSHAKES {
-                        pending.push(tokio::time::timeout(
-                            HANDSHAKE_TIMEOUT,
-                            answer(tcp, from.ip(), secret),
-                        ));
+                    let Ok((tcp, from)) = r else {
+                        tokio::time::sleep(crate::admit::ACCEPT_BACKOFF).await;
+                        continue;
+                    };
+                    let shake = tokio::time::timeout(HANDSHAKE_TIMEOUT, answer(tcp, from.ip(), secret));
+                    if let Some(admitted) = slots.admit(from.ip(), shake) {
+                        pending.push(admitted);
                     }
                 }
-                Some(r) = pending.next(), if !pending.is_empty() => {
-                    if let Ok(Some(met)) = r {
+                Some((id, r)) = pending.next(), if !pending.is_empty() => {
+                    slots.finished(id);
+                    if let Some(Ok(Some(met))) = r {
                         // Dropping `pending` and the listener closes every other
                         // handshake and the port with them.
                         return Some(met);

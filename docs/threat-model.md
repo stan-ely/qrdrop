@@ -28,9 +28,14 @@ before relying on it. The mechanisms referred to here are described in
   see from the traffic anyway, and cannot put a frame into it. The listener
   answers with a second sealed secret, so someone on the path who takes the
   dialler's connection cannot pose as the listener and swallow the frames.
-  Handshakes run concurrently, so a stranger holding the port open cannot keep
-  the peer out either. Someone on the path can still drop the traffic, as
-  they can on any path.
+  Handshakes run concurrently, at most eight from one address, and a full
+  listener cuts its oldest handshake for a newcomer rather than turning the
+  newcomer away, so a stranger holding connections open does not keep the
+  peer out. A stranger who can open connections from many addresses faster
+  than an honest handshake completes still can, as anyone able to flood the
+  Wi-Fi can, and that is no worse than the fallback: the transfer stays on
+  WebRTC. Someone on the path can still drop the traffic, as they can on any
+  path.
 - The QUIC path between two Rust peers (see [protocol.md](protocol.md), "The
   QUIC path") carries the same sealed frames too, and its addresses and
   certificate fingerprints are sealed in the same way, after the SAS. Its
@@ -45,8 +50,14 @@ before relying on it. The mechanisms referred to here are described in
   relay room. Someone on the Wi-Fi without the code who connects is closed
   without latching anything, and spends neither the sender's keypair nor its
   one SAS roll. The handshakes run concurrently, each one cut after five
-  seconds, at most 32 at once, so holding the port open does not keep the
-  real peer out. The handshake's MACs cover both public keys, so nobody
+  seconds, at most 32 at once and eight from one address, and at 32 the
+  oldest is cut for a newcomer, so silent connections do not keep the real
+  peer out. This is the one place a stranger's flood costs more than a
+  fallback, because on a network with no internet there is nothing to fall
+  back to: one who can open connections from many addresses faster than an
+  honest handshake completes can still deny the pairing, and the app's
+  listener, which hands each connection to its page over a socket that is
+  slow to open, is easier to deny this way than the CLI's. The handshake's MACs cover both public keys, so nobody
   without the code can substitute one. Someone *with* the code can race the
   real receiver to the port, exactly as they can race it to the relay room,
   and the SAS surfaces that the same way.

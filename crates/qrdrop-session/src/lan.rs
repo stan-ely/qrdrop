@@ -36,12 +36,6 @@ pub const ACK: u8 = 0x06;
 /// it back in place of ACK, as `KEYED` in lan.js.
 pub const KEYED: u8 = 0x01;
 pub const TOKEN_BYTES: usize = 16;
-/// Handshakes the listener runs at once. Past it a connection is closed
-/// unread. Concurrent at all, because one at a time let a stranger who found
-/// the port hold it for HANDSHAKE_TIMEOUT, longer than the peer's
-/// DIAL_TIMEOUT, and keep the peer off the link.
-#[cfg(feature = "lan-listen")]
-const MAX_HANDSHAKES: usize = 32;
 /// The most addresses an offer is dialled at; more are dropped, as by
 /// `parseOffer`.
 pub const MAX_ADDRS: usize = 8;
@@ -295,7 +289,10 @@ mod socket {
     }
 
     /// Connections until one presents the token within
-    /// [`HANDSHAKE_TIMEOUT`], up to [`MAX_HANDSHAKES`] of them at once. That
+    /// [`HANDSHAKE_TIMEOUT`], as many at once as [`crate::admit`] allows. They
+    /// run concurrently because one at a time let a stranger who found the
+    /// port hold it for HANDSHAKE_TIMEOUT, longer than the peer's
+    /// DIAL_TIMEOUT, and keep the peer off the link. That
     /// one is answered, `answer` if it asked with [`KEYED`] and [`ACK`] if it
     /// is an older build that did not, and returned, and the listener and
     /// every other handshake are dropped with it. A stranger who reaches the
@@ -309,20 +306,23 @@ mod socket {
     ) -> Option<LanSocket> {
         use futures_util::stream::FuturesUnordered;
 
+        let mut slots = crate::admit::Admission::default();
         let mut pending = FuturesUnordered::new();
         loop {
             tokio::select! {
                 r = l.listener.accept() => {
-                    let (tcp, _) = r.ok()?;
-                    if pending.len() < MAX_HANDSHAKES {
-                        pending.push(tokio::time::timeout(
-                            HANDSHAKE_TIMEOUT,
-                            handshake(tcp, token, answer),
-                        ));
+                    let Ok((tcp, from)) = r else {
+                        tokio::time::sleep(crate::admit::ACCEPT_BACKOFF).await;
+                        continue;
+                    };
+                    let shake = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(tcp, token, answer));
+                    if let Some(admitted) = slots.admit(from.ip(), shake) {
+                        pending.push(admitted);
                     }
                 }
-                Some(r) = pending.next(), if !pending.is_empty() => {
-                    if let Ok(Some(s)) = r {
+                Some((id, r)) = pending.next(), if !pending.is_empty() => {
+                    slots.finished(id);
+                    if let Some(Ok(Some(s))) = r {
                         return Some(s);
                     }
                 }

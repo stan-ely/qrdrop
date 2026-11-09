@@ -716,6 +716,16 @@ one roll. Four things are load-bearing, and each was a decision rather than an a
   hands every connection to the page, which runs `acceptRendezvous`. Deciding in Rust would
   mean handing Rust the secret, which the fast-path relay was designed never to hold.
 
+**A listener open before pairing cuts its oldest handshake, never the newcomer, and destroys
+what it closes.** Every one of them (`node/lan-server.js`, `acceptRendezvous`, Rust's
+`admit.rs` used by `lan.rs`, `rendezvous.rs` and the app's relay) holds at most 32 handshakes
+and eight from one address. Refusing the newcomer at 32 let anyone on the Wi-Fi keep the real
+dialler out with silent connections reopened as they timed out. In Node a failed handshake
+used to `end()` its socket, which half-closes it: a stranger who never sent FIN went on
+streaming into a held queue, 64 MiB and a descriptor each, uncounted by the cap. A failed
+`accept()` is skipped, not fatal, since one client's reset fails it. The page-socket side
+of the app's relay has no per-source share, because the page is 127.0.0.1 too.
+
 Nothing emits a locator by default yet. `send --offline` and the app's "Pair without
 internet" switch (`app/src/offline.js`, localStorage, off) are opt-in, because a receiver
 older than npm 0.7.0 or app 1.4.0 calls such a code "Not a qrdrop code", and listening on

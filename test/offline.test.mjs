@@ -30,6 +30,7 @@ import {
 import { createEphemeralKeypair, exportPublicKey } from '../src/core/session.js'
 import { generateSecret, deriveTopic, derivePassword } from '../src/core/secret.js'
 import { fakeNetwork } from './helpers/fake-network.mjs'
+import { rawUpgrade, closesWithin } from './helpers/raw-ws.mjs'
 
 const platform = nodeLanPlatform({ override: 'none' })
 const LOOPBACK = ['127.0.0.1']
@@ -427,26 +428,41 @@ test('acceptRendezvous: a wrong code is dropped, and the real one pairs through 
   }
 })
 
-test('acceptRendezvous: past its limit nothing more is taken, until a stranger times out', async () => {
+test('acceptRendezvous: at its limit the oldest stranger is cut for a newcomer, not the newcomer kept waiting', async () => {
+  // It used to stop asking at the limit, so the peer waited behind silent
+  // strangers until one timed out -- for as long as they kept reopening.
+  // The timeout here is far longer than the test, so only eviction lets it in.
   const secret = generateSecret()
   const relay = fakeRelay()
-  const acceptor = acceptRendezvous({ secret, arrivals: relay.arrivals, limit: 2, timeoutMs: 150, spare: 2 })
+  const acceptor = acceptRendezvous({
+    secret, arrivals: relay.arrivals, limit: 2, timeoutMs: 60_000, spare: 2, perSource: 100,
+  })
   /** @type {LanSocket[]} */
   const strangers = []
   try {
     for (let i = 0; i < 2; i++) strangers.push(await relay.dial())
     await sleep(20)
-    // Two handshakes running, both silent: the limit, so no third take.
-    assert.equal(relay.asked, 2)
-    const guest = dialThrough(relay, secret)
-    await sleep(50)
-    assert.equal(relay.asked, 2, 'took a third connection past the limit')
-    const paired = await guest
-    assert.ok(paired, 'the peer got in once a stranger timed out')
+    const paired = await dialThrough(relay, secret)
+    assert.ok(paired, 'the peer was kept out by two silent strangers')
     const host = await acceptor.accepted
     assert.equal(host.session.sas, paired.session.sas)
     assert.ok(strangers.every(s => !s.open), 'a stranger was left open')
     await Promise.all([host.close(), paired.close()])
+  } finally {
+    acceptor.close()
+  }
+})
+
+test('acceptRendezvous: one address cannot hold more than its share of the handshakes', async () => {
+  const secret = generateSecret()
+  const relay = fakeRelay()
+  const acceptor = acceptRendezvous({ secret, arrivals: relay.arrivals, perSource: 2 })
+  try {
+    const held = [await relay.dial(), await relay.dial()]
+    const third = await relay.dial()
+    await sleep(20)
+    assert.equal(third.open, false, 'a third connection from one address was taken')
+    assert.ok(held.every(s => s.open), 'the first two were cut instead')
   } finally {
     acceptor.close()
   }
@@ -490,4 +506,51 @@ test('acceptRendezvous: a relay that stops, or a close, ends the wait and every 
   await assert.rejects(closing.accepted, /Stopped listening/)
   await sleep(20)
   assert.equal(stranger.open, false, 'a handshake outlived the close')
+})
+
+test('a full listener cuts its oldest handshake for a newcomer, so silent strangers cannot keep the peer out', async () => {
+  // At the limit the newcomer used to be refused. A stranger holding every
+  // slot open, and reopening each as it timed out, then kept the real dialler
+  // out for as long as it liked, which on a network with no internet is the
+  // pairing failing outright.
+  const secret = generateSecret()
+  const l = await listenOffline({ secret, host: '127.0.0.1', addresses: () => LOOPBACK, limit: 4, perSource: 100 })
+  /** @type {import('node:net').Socket[]} */
+  const strangers = []
+  try {
+    for (let i = 0; i < 4; i++) {
+      const { socket, status } = await rawUpgrade(/** @type {number} */ (l.port))
+      assert.match(status, / 101 /)
+      strangers.push(socket)
+    }
+    const guest = await dialTo(l, secret)
+    assert.ok(guest, 'the dialler was kept out by four silent connections')
+    const host = await l.accepted
+    assert.equal(host.session.sas, guest.session.sas)
+    await Promise.all([host.close(), guest.close()])
+  } finally {
+    for (const s of strangers) s.destroy()
+    l.close()
+  }
+})
+
+test('one address cannot hold more than its share of a listener\'s handshakes', async () => {
+  const secret = generateSecret()
+  const l = await listenOffline({ secret, host: '127.0.0.1', addresses: () => LOOPBACK, perSource: 2 })
+  /** @type {import('node:net').Socket[]} */
+  const held = []
+  try {
+    for (let i = 0; i < 2; i++) {
+      const { socket, status } = await rawUpgrade(/** @type {number} */ (l.port))
+      assert.match(status, / 101 /)
+      held.push(socket)
+    }
+    const third = await rawUpgrade(/** @type {number} */ (l.port))
+    held.push(third.socket)
+    assert.match(third.status, / 400 /)
+    assert.equal(await closesWithin(third.socket, 1000), true, 'a refused connection was left open')
+  } finally {
+    for (const s of held) s.destroy()
+    l.close()
+  }
 })
