@@ -42,6 +42,19 @@ guest can follow it without being steered by a stranger holding the code.
 Guests do not act on it yet; [the design note](notes/pairing-race.md) has the
 order this ships in and why.
 
+Neither side sends its ECDH key until it has the other's commitment to one.
+On joining, each sends `C = SHA-256("qrdrop commit v1" || key)` on the
+`ecdh-commit` action, latches on the first member whose commitment arrives, and
+sends its key to that member alone, on `ecdh`. A key that does not open the
+commitment ends that attempt before any SAS is shown. Without this, a third
+party holding the code could wait for one device's key, then choose its own
+offline from millions of candidates until the four emoji it showed each side
+agreed, so the SAS would be worth one guess only to someone who could not
+grind. Committing first fixes its key before it has seen either of ours. A
+device from before this sends its key on joining and never commits; that key
+is taken as its own commitment, so the two still pair, and on that pairing the
+SAS is as strong as it was before this and no stronger.
+
 The room ID is derived rather than being the secret itself. Using the secret as
 the room name is the obvious shortcut, works perfectly in testing, and silently
 publishes your key to every relay on the network.

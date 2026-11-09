@@ -503,6 +503,19 @@ the same rule per connection: `answerRendezvous` generates the listener's keypai
 after the dial message verifies, so a stranger never costs a key, and `dialRendezvous`
 generates one for the single connection it keys.
 
+**In a relay room, a key goes only to the member whose commitment, or key, arrived first.**
+`joinVia` in `src/transport/room.js` and `Attempt::run` in `qrdrop-session`'s `pair.rs`
+send `ecdh-commit` on every join and `ecdh` to the latched member alone. Sending the key on
+join, as both did before, is the tempting simplification and it is the whole bug: anyone
+holding the code then sees a key before fixing its own, and can grind candidates offline
+until both screens show the same four emoji, which spends no roll at all. A key that does
+not open the commitment abandons the attempt, never the session, since no SAS has been
+shown. A bare key with no commitment before it is a peer from before this and is accepted
+as its own commitment; refusing it is a later release's change, made with the pick's
+second step, and not a cleanup. `test/room.test.mjs` and
+`a_member_who_has_not_committed_never_receives_the_key` in `tests/session.rs` stand a
+member in the room that never commits and assert it never sees our key.
+
 **`decodeSecret` accepts the code only from a URL fragment, never the query string.** A
 fragment is the one part of a URL never sent to the server, which is the entire reason a
 link may carry a decryption key. Accepting `?code=` would silently start leaking secrets

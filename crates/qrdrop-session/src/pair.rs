@@ -44,6 +44,8 @@ pub const EARLY_FRAME_LIMIT: usize = 16;
 
 /// The action a peer's public key travels on.
 pub const KEY_ACTION: &str = "ecdh";
+/// The action a peer's commitment to its key travels on, before the key.
+pub const COMMIT_ACTION: &str = "ecdh-commit";
 /// The action every sealed frame travels on.
 pub const FRAME_ACTION: &str = "frame";
 /// The action the host's [`qrdrop_protocol::Pairing::pick`] travels on.
@@ -494,7 +496,14 @@ impl Attempt {
         // `establish`, so a second use does not compile.
         let keypair = Keypair::generate();
         let public = keypair.public_key_b64url();
+        let committed = keypair.commitment_b64url();
         let mut keypair = Some(keypair);
+        // The peer this attempt latched onto, and its commitment if it sent
+        // one. Our key goes to that peer alone, and only once we hold its
+        // commitment or its key: `joinVia` in room.js says why, and what an
+        // older peer that never commits gets.
+        let mut latched: Option<String> = None;
+        let mut theirs_committed: Option<String> = None;
 
         let mut room = tokio::select! {
             r = join(self.join.clone()) => r.map_err(|e| (self.strategy, e.to_string()))?,
@@ -518,12 +527,38 @@ impl Attempt {
                             self.name
                         ));
                     }
-                    // Both sides send on join, so both send and both receive.
+                    // Both sides commit on join, so both commit and both
+                    // receive. A commitment reveals nothing, so it can go to
+                    // anyone; the key cannot.
+                    let _ = room
+                        .send(COMMIT_ACTION, Payload::Text(committed.clone()), None, Some(&peer))
+                        .await;
+                }
+                Some(RoomEvent::Message { peer, message }) if message.action == COMMIT_ACTION => {
+                    // The first commitment latches, as the first key used to.
+                    if latched.is_some() || keypair.is_none() {
+                        continue;
+                    }
+                    let Payload::Text(c) = message.payload else { continue };
+                    theirs_committed = Some(c);
                     let _ = room
                         .send(KEY_ACTION, Payload::Text(public.clone()), None, Some(&peer))
                         .await;
+                    latched = Some(peer);
                 }
                 Some(RoomEvent::Message { peer, message }) if message.action == KEY_ACTION => {
+                    match &latched {
+                        Some(p) if *p != peer => continue,
+                        Some(_) => {}
+                        // A peer from before commitments: its key, sent on
+                        // join, was fixed before ours was seen. Answer it.
+                        None => {
+                            let _ = room
+                                .send(KEY_ACTION, Payload::Text(public.clone()), None, Some(&peer))
+                                .await;
+                            latched = Some(peer.clone());
+                        }
+                    }
                     let Some(kp) = keypair.take() else { continue };
                     // A string only by the peer's convention; checked, as
                     // room.js checks it, rather than assumed.
@@ -531,6 +566,18 @@ impl Attempt {
                         return fail(room, "the other device sent a malformed public key".into())
                             .await;
                     };
+                    // Held to its commitment: a key that does not open it was
+                    // chosen after ours was seen, which is the attack. No SAS
+                    // exists yet, so ending the attempt spends nothing.
+                    if let Some(c) = &theirs_committed
+                        && !qrdrop_protocol::opens_commitment(c, &theirs)
+                    {
+                        return fail(
+                            room,
+                            "the other device's key does not match its commitment".into(),
+                        )
+                        .await;
+                    }
                     return match kp.establish_b64url(&theirs, &self.secret, self.role) {
                         Ok(pairing) => {
                             // Latched: every announce after this is a stranger's

@@ -35,6 +35,17 @@ pub fn commitment(public: &[u8; PUBLIC_KEY_BYTES]) -> [u8; COMMITMENT_BYTES] {
     h.finalize().into()
 }
 
+/// Whether `public`, a key as it arrived on the `ecdh` action, is the one a
+/// peer committed to with `committed`, as it arrived on `ecdh-commit`. Both
+/// are base64url text, compared as the JS compares them: the commitment of
+/// the decoded key, re-encoded, against the string sent. A key that does not
+/// decode, or is not 65 bytes, opens nothing.
+pub fn opens_commitment(committed: &str, public: &str) -> bool {
+    from_base64url(public)
+        .and_then(|raw| <[u8; PUBLIC_KEY_BYTES]>::try_from(raw).ok())
+        .is_some_and(|raw| to_base64url(&commitment(&raw)) == committed)
+}
+
 /// [`Pairing::pick`] before encoding. 128 bits, because unlike the SAS it is
 /// compared by a machine, and a value an attacker could guess would let them
 /// steer a guest without holding the session.
@@ -108,6 +119,13 @@ impl Keypair {
     /// What goes to the peer on the `ecdh` action: base64url, no padding.
     pub fn public_key_b64url(&self) -> String {
         to_base64url(&self.public)
+    }
+
+    /// What goes to every peer that joins, on the `ecdh-commit` action, before
+    /// the key itself goes to any of them: [`commitment`] of this key,
+    /// base64url. `joinVia` in `src/transport/room.js` has why.
+    pub fn commitment_b64url(&self) -> String {
+        to_base64url(&commitment(&self.public))
     }
 
     /// Agrees the session with the peer's public key, as it arrived on the
@@ -320,6 +338,19 @@ pub const SAS_TABLE: [(&str, &str); 64] = [
 pub(crate) mod tests {
     use super::*;
     use crate::frame::{Expect, Header, TYPE_CHUNK, open, seal};
+
+    #[test]
+    fn a_commitment_opens_only_for_its_own_key() {
+        let (k, other) = (Keypair::generate(), Keypair::generate());
+        let c = k.commitment_b64url();
+        assert!(opens_commitment(&c, &k.public_key_b64url()));
+        // A key chosen after seeing ours: the one thing this must refuse.
+        assert!(!opens_commitment(&c, &other.public_key_b64url()));
+        assert!(!opens_commitment(&c, "not base64url!"));
+        assert!(!opens_commitment(&c, &to_base64url(&[4; 64])));
+        // It hides the key: the commitment is a hash, not the key re-encoded.
+        assert_ne!(c, k.public_key_b64url());
+    }
 
     fn pair(secret: &Secret) -> (Pairing, Pairing) {
         let (host, guest) = (Keypair::generate(), Keypair::generate());

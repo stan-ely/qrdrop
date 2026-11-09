@@ -43,7 +43,7 @@ pub use frame::{
 };
 pub use pairing::{
     BadPublicKey, COMMITMENT_BYTES, Keypair, PICK_BYTES, PUBLIC_KEY_BYTES, Pairing, Role, SAS_TABLE,
-    Sas, commitment,
+    Sas, commitment, opens_commitment,
 };
 pub use rendezvous::{
     COMMIT_BYTES, Commitment, KEYED_BYTES, MAC_BYTES, NONCE_BYTES, Nonce, PublicKey, RendezvousKey,

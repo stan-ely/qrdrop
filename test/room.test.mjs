@@ -348,6 +348,103 @@ test('the secret never appears on the wire, in any encoding it could leak as', a
 })
 
 /**
+ * A hand-driven member of the fake topic, for the tests below that need a
+ * peer which does not behave like joinVia: one that never commits, one from
+ * before commitments existed, one that reveals a key it did not commit to.
+ *
+ * @param {SignalingStrategy} strategy
+ * @param {string} topic
+ * @param {string} password
+ */
+function member(strategy, topic, password) {
+  const room = /** @type {any} */ (strategy.join(
+    /** @type {any} */ ({ appId: 'x', password, relayConfig: { urls: [] }, rtcConfig: {} }),
+    topic,
+  ))
+  /** @type {{ ecdh: { data: unknown, from: string }[], commit: { data: unknown, from: string }[], joined: string[] }} */
+  const heard = { ecdh: [], commit: [], joined: [] }
+  const ecdh = room.makeAction('ecdh')
+  const commit = room.makeAction('ecdh-commit')
+  ecdh.onMessage = (/** @type {unknown} */ data, /** @type {{ peerId: string }} */ { peerId }) => heard.ecdh.push({ data, from: peerId })
+  commit.onMessage = (/** @type {unknown} */ data, /** @type {{ peerId: string }} */ { peerId }) => heard.commit.push({ data, from: peerId })
+  room.onPeerJoin = (/** @type {string} */ id) => heard.joined.push(id)
+  return { room, ecdh, commit, heard }
+}
+
+const tick = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms))
+
+test('a member who has not committed never receives our key, so it cannot grind against it', async () => {
+  // The attack this guards against: someone who holds the code sees one
+  // device's key, then tries keys of its own offline until the SAS it shows
+  // that device equals the one it already fixed with the other. Seeing the
+  // key before committing is the whole of it.
+  const secret = generateSecret()
+  const [topic, password] = await Promise.all([deriveTopic(secret), derivePassword(secret)])
+  const { strategy } = fakeNetwork()
+  const host = openRoom({ topic, password, secret, role: 'host', strategies: [strategy], iceServers: [], timeoutMs: 2000 })
+  host.catch(() => {})
+
+  const grinder = member(strategy, topic, password)
+  await tick()
+  assert.equal(grinder.heard.commit.length, 1, 'the host committed to the newcomer')
+  assert.deepEqual(grinder.heard.ecdh, [], 'the host revealed its key to a member that had committed to nothing')
+
+  // Once it commits, it is the latched peer, and only now gets the key.
+  const { createEphemeralKeypair, exportPublicKey, commitment } = await import('../src/core/session.js')
+  const mine = await exportPublicKey(await createEphemeralKeypair())
+  await grinder.commit.send(toBase64url(await commitment(mine)))
+  await tick()
+  assert.equal(grinder.heard.ecdh.length, 1)
+  await grinder.room.leave()
+})
+
+test('a peer that reveals a key other than the one it committed to is refused before any SAS', async () => {
+  const secret = generateSecret()
+  const [topic, password] = await Promise.all([deriveTopic(secret), derivePassword(secret)])
+  const { strategy } = fakeNetwork()
+  const host = openRoom({ topic, password, secret, role: 'host', strategies: [strategy], iceServers: [], timeoutMs: 2000 })
+
+  const grinder = member(strategy, topic, password)
+  const { createEphemeralKeypair, exportPublicKey, commitment } = await import('../src/core/session.js')
+  const committed = await exportPublicKey(await createEphemeralKeypair())
+  const ground = await exportPublicKey(await createEphemeralKeypair())
+  await tick()
+  await grinder.commit.send(toBase64url(await commitment(committed)))
+  await tick()
+  // It has the host's key now, "ground" a new one of its own, and reveals that.
+  await grinder.ecdh.send(toBase64url(ground))
+  await assert.rejects(host, /pair/i, 'the host paired on a key nobody committed to')
+  await grinder.room.leave()
+})
+
+test('a peer from before commitments, which sends its key on join, still pairs with the same SAS', async () => {
+  // npm 0.7.0 and app 1.4.0 send their key the moment a peer joins and pair
+  // on the first key they get. A new device accepts that key as its own
+  // commitment, since it was fixed before ours was seen, and answers it.
+  const secret = generateSecret()
+  const [topic, password] = await Promise.all([deriveTopic(secret), derivePassword(secret)])
+  const { strategy } = fakeNetwork()
+  const host = openRoom({ topic, password, secret, role: 'host', strategies: [strategy], iceServers: [], timeoutMs: 2000 })
+
+  const { createEphemeralKeypair, exportPublicKey, establishSession } = await import('../src/core/session.js')
+  const keypair = await createEphemeralKeypair()
+  const old = member(strategy, topic, password)
+  await tick()
+  // What the old joinVia did on join.
+  for (const id of old.heard.joined) await old.ecdh.send(toBase64url(await exportPublicKey(keypair)), { target: id })
+  const paired = await host
+  await tick()
+  assert.equal(old.heard.ecdh.length, 1, 'the new host answered with its key')
+  const { fromBase64url } = await import('../src/core/secret.js')
+  const session = await establishSession({
+    keypair, peerPublicRaw: fromBase64url(/** @type {string} */ (old.heard.ecdh[0].data)), secret, role: 'guest',
+  })
+  assert.equal(session.sas, paired.session.sas)
+  paired.close()
+  await old.room.leave()
+})
+
+/**
  * Whether `needle` appears as a contiguous run in `haystack`. Naive on
  * purpose: the inputs here are a handful of 16 KiB frames, and a real
  * substring search would be more code than the test it serves.

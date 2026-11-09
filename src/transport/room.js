@@ -52,7 +52,7 @@ import { joinRoom as joinNostr, pauseRelayReconnection, resumeRelayReconnection 
 import { joinRoom as joinTorrent } from '@trystero-p2p/torrent'
 import { createChannel, createLanChannel, createSwitchableChannel } from './channel.js'
 import { createReconnectGate } from './reconnect.js'
-import { createEphemeralKeypair, exportPublicKey, establishSession } from '../core/session.js'
+import { commitment, createEphemeralKeypair, exportPublicKey, establishSession } from '../core/session.js'
 import { fromBase64url, toBase64url } from '../core/secret.js'
 
 const APP_ID = 'qrdrop'
@@ -691,7 +691,11 @@ async function joinVia(strategy, { topic, password, secret, role, iceServers, rt
   // and asserts the second session cannot decrypt the first's traffic, which
   // is what fails if this line moves.
   const keypair = await createEphemeralKeypair()
-  const myPublic = toBase64url(await exportPublicKey(keypair))
+  const myPublicRaw = await exportPublicKey(keypair)
+  const myPublic = toBase64url(myPublicRaw)
+  // Before the join, for the reason the keypair is: no await may sit between
+  // strategy.join() and onPeerJoin. What it is for is below, at the latch.
+  const myCommitment = toBase64url(await commitment(myPublicRaw))
 
   const room = strategy.join(
     {
@@ -707,6 +711,7 @@ async function joinVia(strategy, { topic, password, secret, role, iceServers, rt
   )
 
   const keyAction = room.makeAction('ecdh')
+  const commitAction = room.makeAction('ecdh-commit')
   const frameAction = room.makeAction('frame')
 
   // Null until the caller registers onFrame(). Frames the paired peer sends
@@ -780,25 +785,71 @@ async function joinVia(strategy, { topic, password, secret, role, iceServers, rt
 
     let settled = false
 
-    room.onPeerJoin = id => {
-      onStatus?.(`Found the other device via ${strategy.name}, agreeing keys…`)
-      // Both sides fire this on connection, so both announce and both receive.
+    // WHY A COMMITMENT GOES FIRST, AND OUR KEY GOES TO ONE PEER, LATE.
+    //
+    // This used to send our key to every peer the moment it joined, and pair
+    // with whichever key arrived first. That handed our key to anyone in the
+    // room who holds the code before they had committed to anything -- and
+    // someone who holds the code and can delay the two devices' direct
+    // connection (a relay operator who drops their signals, say) can then
+    // run one session with each device and try key after key offline until
+    // the two SASes match. 2^24 tries is seconds. The one roll per secret is
+    // the user's; this is rolling done before anything is shown.
+    //
+    // So the rule is: never put our key on the wire to a peer before we hold
+    // that peer's commitment or its key. On join we send only a commitment
+    // (session.js `commitment`), which reveals nothing and can go to anyone.
+    // We latch onto the first peer whose commitment or key reaches us, and
+    // only then send our key, to that peer alone. A peer that committed must
+    // reveal the key it committed to. Either way the other side's key was
+    // fixed before ours was seen, so each SAS is one draw.
+    //
+    // An older peer never commits: it sends its key on join, as this code
+    // used to. Its key arrives already fixed, which binds it at least as well
+    // as a commitment, so it is accepted, and our key goes back to it in
+    // reply. That keeps old and new pairing with no timeout and no
+    // capability flag, since a new peer never needs to know which kind it
+    // faces. What it cannot do is protect the OLD side of a mixed pair, whose
+    // key still leaves on join; refusing peers that never commit is a later
+    // release's job (docs/protocol.md, "Pairing and keys").
+
+    /** @type {string | null} The peer we latched onto, before its key. */
+    let latched = null
+    /** @type {string | null} Its commitment, if it sent one. */
+    let theirCommitment = null
+
+    /** @param {string} id */
+    const latch = id => {
+      latched = id
+      // Set at the latch rather than beside resolve(): this is already the
+      // only peer whose key can be mixed into the session, and waiting for
+      // the derivation would leave a window in which a stranger's frames are
+      // still accepted.
+      pairedPeerId = id
       keyAction.send(myPublic, { target: id })
     }
 
-    keyAction.onMessage = async (peerPublic, { peerId: id }) => {
+    room.onPeerJoin = id => {
+      onStatus?.(`Found the other device via ${strategy.name}, agreeing keys…`)
+      // Both sides fire this on connection, so both commit and both receive.
+      commitAction.send(myCommitment, { target: id })
+    }
+
+    commitAction.onMessage = (theirs, { peerId: id }) => {
       // A third party holding the code could also join. We pair with whoever
       // arrives first and ignore the rest; the SAS is what surfaces a wrong
       // partner to the user.
-      if (settled) return
-      settled = true
+      if (latched !== null || settled) return
+      if (typeof theirs !== 'string') return
+      theirCommitment = theirs
+      latch(id)
+    }
 
-      // Set here rather than beside resolve(): establishSession is awaited
-      // below, and this is already the peer whose public key is about to be
-      // mixed into the session. Waiting for that derivation to finish would
-      // leave the await as a window in which a stranger's frames are still
-      // accepted.
-      pairedPeerId = id
+    keyAction.onMessage = async (peerPublic, { peerId: id }) => {
+      if (settled) return
+      if (latched === null) latch(id)
+      else if (id !== latched) return
+      settled = true
 
       // Trystero delivers whatever the peer serialised, so this is a string
       // only by convention. Checked rather than assumed: without it a peer
@@ -810,6 +861,14 @@ async function joinVia(strategy, { topic, password, secret, role, iceServers, rt
       }
 
       try {
+        // A peer that committed is held to it. A key that does not hash to
+        // its commitment was chosen after it saw ours: that is the attack,
+        // and this attempt ends here, before any SAS exists to spend.
+        if (theirCommitment !== null
+          && toBase64url(await commitment(fromBase64url(peerPublic))) !== theirCommitment) {
+          signal.removeEventListener('abort', onAbort)
+          return abandon(new Error(`${strategy.name}: the other device's key does not match its commitment`))
+        }
         const session = await establishSession({
           keypair,
           peerPublicRaw: fromBase64url(peerPublic),

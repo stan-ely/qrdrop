@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use qrdrop_protocol::{Keypair, LanListen, NetworkPath, Role, Secret};
 use qrdrop_session::io::{FileSink, FileSource};
-use qrdrop_session::pair::{KEY_ACTION, PICK_ACTION};
+use qrdrop_session::pair::{COMMIT_ACTION, KEY_ACTION, PICK_ACTION};
 use qrdrop_session::{
     LanConfig, Network, OpenConfig, OpenError, Paired, SessionEvent, SessionEvents, SessionHandle,
     SessionOptions, open_room,
@@ -354,6 +354,75 @@ async fn the_host_says_which_network_it_kept() {
     assert_eq!(h.sas(), &sas);
     h.reject().await;
     room.leave().await;
+}
+
+/// The commitment that keeps the SAS from being ground: a member who holds
+/// the code but has committed to nothing never receives the host's key, so
+/// it has nothing to try keys of its own against. Once it commits, it is the
+/// latched peer and gets the key, and nobody else does. The old-peer half of
+/// this, a guest that sends its key on join and never commits, is
+/// `the_host_says_which_network_it_kept` above.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_who_has_not_committed_never_receives_the_key() {
+    let url = format!("ws://{}", standin::start().await);
+    let secret = Secret::generate();
+    let host = tokio::spawn(open_room(config(&secret, Role::Host, &url)));
+    let mut jc = JoinConfig::new(
+        Strategy::Nostr,
+        "qrdrop",
+        &secret.topic(),
+        &secret.password(),
+        &[&url],
+    );
+    jc.bind = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let mut grinder = join(jc).await.unwrap();
+
+    // Wait for the host's commitment, then hold still and listen.
+    let host_peer = timeout(WAIT, async {
+        loop {
+            match grinder.next_event().await.expect("the room closed") {
+                RoomEvent::Message { peer, message } if message.action == COMMIT_ACTION => {
+                    return peer;
+                }
+                RoomEvent::Message { message, .. } if message.action == KEY_ACTION => {
+                    panic!("the host sent its key before the member committed");
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the host never committed");
+    let quiet = timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(RoomEvent::Message { message, .. }) = grinder.next_event().await
+                && message.action == KEY_ACTION
+            {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(quiet.is_err(), "the host revealed its key to a member that had committed to nothing");
+
+    // Committing makes it the latched peer, and only now does the key come.
+    let mine = Keypair::generate();
+    let _ = grinder
+        .send(COMMIT_ACTION, Payload::Text(mine.commitment_b64url()), None, Some(&host_peer))
+        .await;
+    timeout(WAIT, async {
+        loop {
+            if let Some(RoomEvent::Message { message, .. }) = grinder.next_event().await
+                && message.action == KEY_ACTION
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("a committed member never got the key");
+    host.abort();
+    grinder.leave().await;
 }
 
 #[tokio::test]
