@@ -158,6 +158,11 @@ pub async fn open_new(
     name: String,
     mime: Option<&str>,
 ) -> Result<(Open, String, Option<String>), String> {
+    // The peer's name, made safe once for every destination. The desktop
+    // branch checks again in `create_unique`; the Android ones hand it to a
+    // provider, which de-duplicates names but does not promise to drop a
+    // bidi override or a control character from what the Files app shows.
+    let name = qrdrop_session::io::safe_filename(&name);
     Ok(match storage::destination(app).await? {
         #[cfg(not(target_os = "android"))]
         storage::Destination::Folder(dir) => {

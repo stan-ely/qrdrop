@@ -111,24 +111,20 @@ fn candidate(name: &str, n: u32) -> String {
     format!("{stem} ({n}){ext}")
 }
 
-/// One path component, whatever the peer sent. tauri-sink.js has already run
-/// `safeFilename` over it; this is the second check rather than the first,
-/// because a name is about to become a path on this side of the boundary and
-/// a separator surviving into `dir.join` would be a path traversal.
+/// One path component, whatever the peer sent: the session crate's
+/// `safe_filename`, which is `safeFilename` in `src/web/sink.js` rule for
+/// rule. On the JS road tauri-sink.js has already run that over the name; on
+/// the native road (`native.rs` → `sink::open_new`) nothing had, and this
+/// used to be the only check. It split on separators and stopped there, which
+/// is not enough on Windows: `C:evil.dll` has no separator, and `Path::join`
+/// with a drive-relative component *replaces* the base, so a peer's name chose
+/// the folder. `report.pdf:payload` named an alternate data stream and `CON`
+/// a device. The shared function replaces `:` and refuses reserved names, so
+/// one definition now answers for all three roads, and a fix to it reaches
+/// this one too.
 #[cfg(not(target_os = "android"))]
 fn component(name: &str) -> String {
-    let last = name
-        .split(['/', '\\'])
-        .filter(|s| !s.is_empty())
-        .next_back()
-        .unwrap_or("");
-    let cleaned: String = last.chars().filter(|c| !c.is_control()).collect();
-    let cleaned = cleaned.trim_start_matches('.').trim();
-    if cleaned.is_empty() {
-        "received.bin".into()
-    } else {
-        cleaned.into()
-    }
+    qrdrop_session::io::safe_filename(name)
 }
 
 /// Creates a file in `dir` under `name` or the first free `name (n).ext`, and
@@ -422,6 +418,21 @@ mod tests {
         assert_eq!(component("..."), "received.bin");
         assert_eq!(component("a\u{0}b.txt"), "ab.txt");
         assert_eq!(component(""), "received.bin");
+        // Each of these chose something other than a file in the folder.
+        assert_eq!(component("C:evil.dll"), "C_evil.dll");
+        assert_eq!(component("report.pdf:payload"), "report.pdf_payload");
+        assert_eq!(component("CON"), "received.bin");
+        assert_eq!(component("nul.txt"), "received.bin");
+        assert_eq!(component("trailing. . "), "trailing");
+    }
+
+    #[test]
+    fn a_drive_relative_name_still_lands_in_the_folder() {
+        let dir = scratch("drive");
+        let (_file, path) = create_unique(&dir, "C:evil.dll").unwrap();
+        assert_eq!(path.parent(), Some(dir.as_path()));
+        assert_eq!(path.file_name().unwrap(), "C_evil.dll");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn scratch(label: &str) -> PathBuf {
