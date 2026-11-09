@@ -35,10 +35,12 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+# pages: read for configure-pages in the build job, which also runs npm ci
+# for two trees. The write and the id-token that a deploy is made with are
+# the deploy job's alone, and that job runs one first-party action.
 permissions:
   contents: read
-  pages: write
-  id-token: write
+  pages: read
 
 # Let a running deploy finish rather than cancelling it: a half-deployed site
 # is worse than a slightly stale one.
@@ -281,6 +283,9 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

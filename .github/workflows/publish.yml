@@ -37,36 +37,38 @@ on:
   push:
     tags: ['v*']
 
+# Read-only by default. The three jobs that need more say so for themselves:
+# publish takes id-token for npm, release takes contents: write and the
+# attestation grant, and nothing that runs npm ci holds either.
 permissions:
-  contents: write # the release job creates a Release and uploads to it
-  id-token: write # OIDC: npm trusted publishing, npm provenance, and artifact attestation
-  attestations: write # build provenance for the files attached to the Release
+  contents: read
 
 jobs:
   binaries:
     uses: ./.github/workflows/cli-binaries.yml
 
-  publish:
+  # Everything that runs this repository's dependencies happens here, with a
+  # read-only token and no id-token: npm ci, the suite, the build, and the
+  # packing. What leaves is tarballs and a zip. The publish job below holds
+  # the OIDC grant that npm trusted publishing and provenance turn into a
+  # publish credential, and it runs no install script, no test and no build
+  # -- only npm itself, at a pinned version, on bytes made here. A postinstall
+  # in any dependency used to run beside that grant, where it could publish
+  # qrdrop with a valid provenance statement attached.
+  package:
     needs: binaries
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-          registry-url: 'https://registry.npmjs.org'
           cache: npm
-
-      # Trusted publishing needs npm >=11.5.1. setup-node's bundled npm
-      # tracks the Node release, not npm's, so it can lag behind that
-      # floor; pin the upgrade explicitly rather than finding out on a
-      # release day that the runner's npm quietly fell back to wanting a
-      # token that no longer exists.
-      - run: npm install -g npm@latest
-      - run: npm --version
 
       - run: npm ci
       - run: npm test
@@ -108,6 +110,70 @@ jobs:
       # than publish a release some platforms silently lack.
       - run: node scripts/npm-platforms.mjs --stage binaries npm-platforms
 
+      # The optionalDependencies are written in here and never committed: a
+      # dependency on a version that is not on the registry yet would break
+      # `npm ci` in this repository every time the version moved.
+      - run: node scripts/npm-platforms.mjs --wire package.json
+
+      # The suite again, after the wiring. `npm publish` of a directory ran it
+      # from prepublishOnly at this point, and a tarball publish runs no
+      # lifecycle script at all, so this is that run, said out loud.
+      - run: npm test
+
+      # Packed here, published from these exact bytes below. The site zip is
+      # made here too, so the release job needs no npm ci of its own.
+      - name: Pack the tarballs and the site
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p npm-out/platforms
+          for dir in npm-platforms/*/; do
+            npm pack "./$dir" --pack-destination npm-out/platforms
+          done
+          npm pack --pack-destination npm-out
+          # site/dist/ flat, as it is deployed. `cd` because zip records paths
+          # relative to where it runs, and nobody unpacking this into a webroot
+          # wants site/dist/ prefixed onto every entry.
+          (cd site/dist && zip -qr "$GITHUB_WORKSPACE/npm-out/qrdrop-site-$VERSION.zip" .)
+          ls -l npm-out npm-out/platforms
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: npm-out
+          if-no-files-found: error
+          path: npm-out
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # OIDC: npm trusted publishing and npm provenance
+    outputs:
+      version: ${{ needs.package.outputs.version }}
+    env:
+      VERSION: ${{ needs.package.outputs.version }}
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+
+      # Trusted publishing needs npm >=11.5.1. setup-node's bundled npm
+      # tracks the Node release, not npm's, so it can lag behind that
+      # floor; pin the upgrade explicitly rather than finding out on a
+      # release day that the runner's npm quietly fell back to wanting a
+      # token that no longer exists. An exact version, not @latest: this is
+      # the npm that holds the OIDC publish credential, and @latest is
+      # whatever was published to the registry a minute before the tag.
+      - run: npm install -g npm@11.21.1
+      - run: npm --version
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm-out
+          path: npm-out
+
       # No NODE_AUTH_TOKEN here on purpose: with trusted publishing configured
       # for each package on npmjs.com, npm CLI >=11.5.1 detects the CI OIDC
       # environment on its own and exchanges it for a publish token, then
@@ -121,24 +187,22 @@ jobs:
       # on the registry is skipped rather than failed: a re-run after the main
       # publish failed would otherwise stop here, on bytes that are already
       # right, and npm never lets a version be published twice anyway.
+      #
+      # The name is read out of the tarball's own package.json rather than its
+      # filename, since npm's filename for a scoped or odd name is a mangling
+      # of it and the registry is asked about the name.
       - name: Publish the platform packages
         run: |
-          for dir in npm-platforms/*/; do
-            name="$(node -p "require('./$dir/package.json').name")"
+          for tgz in npm-out/platforms/*.tgz; do
+            name="$(tar -xOzf "$tgz" package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).name')"
             if npm view "$name@$VERSION" version > /dev/null 2>&1; then
               echo "$name@$VERSION is already published; skipping."
               continue
             fi
-            npm publish "$dir" --provenance --access public
+            npm publish "$tgz" --provenance --access public
           done
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
 
-      # The optionalDependencies are written in here and never committed: a
-      # dependency on a version that is not on the registry yet would break
-      # `npm ci` in this repository every time the version moved.
-      - run: node scripts/npm-platforms.mjs --wire package.json
-      - run: npm publish --provenance --access public
+      - run: npm publish "npm-out/qrdrop-$VERSION.tgz" --provenance --access public
 
   # The Release is the page people land on from the repo. v0.2.0 and v0.3.0 got
   # one by hand, with their CHANGELOG text pasted in; this makes that automatic
@@ -148,31 +212,36 @@ jobs:
   # is a concrete problem the 0.3.1 entry created: it tells self-hosters to
   # redeploy the browser bundle, and there was nowhere to download one from
   # short of unpacking the npm tarball by hand.
+  # This job holds contents: write and the attestation grant, so it installs
+  # nothing: the npm tarball and the site zip come from the package job, and
+  # the one script it runs, release-notes.mjs, imports only node: builtins.
   release:
     needs: publish
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # creates the Release and uploads to it
+      id-token: write # OIDC, for the build provenance attestation
+      attestations: write
     env:
       VERSION: ${{ needs.publish.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-          cache: npm
-
-      - run: npm ci
-
-      # Built again rather than passed between jobs: prepublishOnly built it in
-      # the publish job, on a different runner, and an artifact upload/download
-      # round trip to move a directory this small is more machinery than the
-      # rebuild it would replace.
-      - run: npm run build
 
       - uses: actions/download-artifact@v8
         with:
           pattern: cli-*
           path: binaries
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm-out
+          path: npm-out
 
       - name: Assemble the artifacts
         run: |
@@ -192,14 +261,11 @@ jobs:
             fi
           done
 
-          # The same tarball npm serves, so the sha256 the tap job takes below
-          # is a hash of bytes a user can verify against the registry.
-          npm pack --pack-destination dist-release
-
-          # site/dist/ flat, as it is deployed. `cd` because zip records paths
-          # relative to where it runs, and nobody unpacking this into a webroot
-          # wants site/dist/ prefixed onto every entry.
-          (cd site/dist && zip -qr "$GITHUB_WORKSPACE/dist-release/qrdrop-site-$VERSION.zip" .)
+          # The tarball the publish job sent to npm, byte for byte, so its
+          # hash here is one a user can check against the registry. It used to
+          # be packed again here from an unwired package.json, which is not
+          # the file npm serves. And the site zip made beside it.
+          cp "npm-out/qrdrop-$VERSION.tgz" "npm-out/qrdrop-site-$VERSION.zip" dist-release/
 
           # Bare names, not ./*: scoop's autoupdate finds an archive's hash in
           # this file by its basename, and a leading ./ defeats that match while

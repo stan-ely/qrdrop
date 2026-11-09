@@ -4,7 +4,7 @@
  *
  *   node scripts/android-env.mjs npx tauri android build --apk     # from app/
  *
- * app-release.yml runs every signed build through it, app-reproducible.yml
+ * app-release.yml runs every release build through it before signing, app-reproducible.yml
  * runs its two comparison builds through it, `mise run app:android:build` does
  * too, and the f-droid.org recipe calls it with its own `cargo tauri`. That
  * last caller is why this exists. f-droid.org publishes our signed APK, rather

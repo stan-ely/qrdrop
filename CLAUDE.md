@@ -323,11 +323,12 @@ a check.
 A `v*` tag runs both `.github/workflows/publish.yml` (below) and `pages.yml` (above),
 independently and in parallel.
 
-`publish.yml` is six jobs in a chain:
+`publish.yml` is seven jobs in a chain:
 `binaries` (`cli-binaries.yml`, called: the Rust CLI for every platform in
-`scripts/npm-platforms.mjs`'s `PLATFORMS`), then `publish` (suite, typecheck, build,
-tag-matches-`package.json`, then one npm package per platform and then `qrdrop` itself,
-all over OIDC), then `release` (a GitHub Release whose body is the CHANGELOG section for
+`scripts/npm-platforms.mjs`'s `PLATFORMS`), then `package` (suite, typecheck, build,
+tag-matches-`package.json`, the wiring, the suite again, then every tarball and the site
+zip packed), then `publish` (those tarballs, one npm package per platform and then
+`qrdrop` itself, all over OIDC), then `release` (a GitHub Release whose body is the CHANGELOG section for
 that version, carrying the npm tarball, `qrdrop-site-<version>.zip`, the CLI archive for
 each platform, `SHA256SUMS`, and a build provenance attestation), then `tap` (rewrites
 `Formula/qrdrop.rb` in `stan-ely/homebrew-tap` from a template in that file), then
@@ -347,8 +348,15 @@ it alone. Three things there are load-bearing:
 - **The platform dependencies are written into `package.json` at publish time and never
   committed** (`npm-platforms.mjs --wire`). A dependency on a version not yet on the
   registry would break `npm ci` in this repository every time the version moved. For the
-  same reason no test may assert their absence: `npm publish` runs the suite again from
-  `prepublishOnly`, after the wiring.
+  same reason no test may assert their absence: the `package` job runs the suite again
+  after the wiring, as `prepublishOnly` does for a hand-run `npm publish`.
+- **Nothing that installs dependencies holds a write token or an id-token.** Every
+  release workflow is `contents: read` at the top, and a job that needs more grants it
+  to itself. `publish` gets `id-token` and runs only a pinned npm over tarballs that
+  `package` made; `release` gets `contents: write` and the attestation grant and runs no
+  `npm ci`; in `pages.yml` only `deploy` can deploy. Moving an `npm ci` or a build into
+  one of those jobs, to save an artifact round trip, hands every dependency's install
+  script a credential that publishes with valid provenance.
 - **The platform packages are published before `qrdrop`**, so no moment exists in which
   the new version installs without its binaries; one already on the registry is skipped,
   so a re-run after a failed main publish gets past them.
@@ -1186,7 +1194,8 @@ first, and stamps `app/CHANGELOG.md`'s `## Unreleased` heading — the notes are
 extracted from that file by `scripts/release-notes.mjs --file app/CHANGELOG.md`,
 never generated from commit subjects, exactly as `publish.yml` does for npm.
 
-The jobs are `check` → `desktop` + `android` → `release` → `tap` + `fdroid` → `pages`.
+The jobs are `check` → `desktop` + `android` → `android-sign` → `release` → `tap` + `fdroid` →
+`pages`.
 Everything after `release` consumes the Release rather than the build outputs, and
 everything after `release` is guarded off on a prerelease
 (`!contains(needs.check.outputs.version, '-')`): a prerelease should still get a Release
@@ -1302,11 +1311,11 @@ credentials that do not exist yet, so the first submission is made by hand from 
 Signing must be enrolled with that same key — never a key Google generates.** Play takes
 no APK from a new app, so the `android` job builds a third artifact, the universal
 flavour as an `.aab` (versionCode base×10+0, the universal APK's), and uploads it as the
-`play-aab` **workflow artifact**. It is not a Release asset, for the MSIX's reason: it
-installs from nowhere but Play. The release job's copy-by-extension is what keeps it off.
-The job proves the bundle's certificate equals the APKs' (`keytool -printcert -jarfile`)
-and its versionCode (a hash-pinned `bundletool dump manifest`), because `apksigner` and
-`aapt2` read neither from a bundle.
+`play-aab` **workflow artifact** from `android-sign`. It is not a Release asset, for the
+MSIX's reason: it installs from nowhere but Play. The release job's copy-by-extension is
+what keeps it off. `android` proves its versionCode (a hash-pinned `bundletool dump
+manifest`) and `android-sign` its certificate equal to the APKs' (`keytool -printcert
+-jarfile`), because `apksigner` and `aapt2` read neither from a bundle.
 
 The key is the load-bearing part, and it is decided **once, at the first upload, with no
 way back**. Play re-signs everything it serves with its app signing key; let Google
@@ -1437,13 +1446,20 @@ code signature; do not describe it as one. The Microsoft Store copy is signed by
 Microsoft, but it is not an exception on the Release page: the `.msix` never becomes a
 Release asset, and every Windows file there is still unsigned.
 
-**The Android signing key never enters the repository.** `ANDROID_KEYSTORE_BASE64`
-and its three passwords are repository secrets, written into `RUNNER_TEMP` and a
-`keystore.properties` for the length of one job. `gen/android/app/build.gradle.kts`
-reads that file *if it exists* and leaves the release build unsigned if it does not,
-which is what keeps a keyless `mise run app:android:build` working — and is also
-exactly how an unsigned APK could reach a Release unnoticed, so the workflow runs
-`apksigner verify --print-certs` rather than trusting it. It deliberately does not
+**The Android signing key never enters the repository, and never enters a job that
+builds.** `ANDROID_KEYSTORE_BASE64` and its three passwords are repository secrets, read
+only by `android-sign`, which checks out nothing and runs the runner image's own
+`apksigner`, `jarsigner` and `keytool` over the unsigned outputs `android` made. The build
+job runs Gradle, its plugins, cargo build scripts and npm install scripts, and the key used
+to be on disk beside all of them; it cannot be rotated without every install refusing the
+next update, so it is not given to code this project did not write. The unsigned outputs
+travel as one tarball because the release job copies every `*.apk` among the run's
+artifacts onto the Release. `gen/android/app/build.gradle.kts` still reads a
+`keystore.properties` *if it exists* and leaves the release build unsigned if it does not,
+which is what keeps a keyless `mise run app:android:build` working and what CI now relies
+on. It is also how an unsigned APK could reach a Release unnoticed, so `android-sign` runs
+`apksigner verify --print-certs` on every APK rather than trusting it, and `android` fails
+if an output did not come out `-unsigned`. It deliberately does not
 fall back to the debug key: a release APK signed with a per-machine debug certificate
 installs, looks fine, and attests to nothing.
 

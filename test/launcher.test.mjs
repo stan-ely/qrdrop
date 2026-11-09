@@ -157,8 +157,8 @@ test('staging refuses a missing binary, and wiring pins every platform at the pa
 })
 
 // Not also "no platform dependency in package.json": publish.yml wires them in
-// and then npm publish runs this suite again from prepublishOnly, where that
-// assertion would refuse every release.
+// and then runs this suite again (its package job, or prepublishOnly in a hand-run
+// npm publish), where that assertion would refuse every release.
 test('the qrdrop command is the launcher, and the launcher ships', () => {
   const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
   assert.equal(pkg.bin.qrdrop, './bin/qrdrop.js')

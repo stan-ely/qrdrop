@@ -22,10 +22,12 @@ on:
     tags: ['app-v*']
   workflow_dispatch:
 
+# Read-only by default. The jobs that need more say so for themselves:
+# release takes contents: write and the attestation grant, fdroid takes
+# contents: write for its branch, and pages its own. None of the jobs that
+# run Gradle, cargo or npm holds a write token or an id-token.
 permissions:
-  contents: write # the release job creates a Release and uploads to it
-  id-token: write # OIDC, for the build provenance attestation below
-  attestations: write
+  contents: read
 
 jobs:
   # Cheap, and first. A tag that disagrees with the crate version, or that has
@@ -165,6 +167,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/app-setup
         with:
@@ -173,7 +177,7 @@ jobs:
       - run: mise run app:android:sdk
 
       # Restores what app.yml's Android job saved on main; see that step.
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
         with:
           cache-provider: basic
 
@@ -182,34 +186,14 @@ jobs:
       # build below asks for three; one unused standard library costs seconds.
       - run: mise run app:android:targets
 
-      # The signing key, for the length of this job. gen/android's
-      # build.gradle.kts reads keystore.properties if it is there and produces
-      # an unsigned release APK if it is not, so a fork or a re-run without
-      # the secrets fails at the verify step below rather than silently
-      # shipping something nobody can install.
+      # No signing key in this job, on purpose. It runs Gradle, its plugins,
+      # cargo's build scripts and npm's install scripts, any of which could
+      # read a keystore off the disk, and that key cannot be replaced without
+      # every install refusing the next update. So there is no
+      # keystore.properties here, gen/android's build.gradle.kts leaves every
+      # release output unsigned, and android-sign below signs them in a job
+      # that checks out nothing and runs none of this.
       #
-      # Written into RUNNER_TEMP, not the workspace: the workspace is what
-      # upload-artifact walks, and a keystore that ends up in a release asset
-      # is not a mistake anyone gets to make twice.
-      - name: Restore the release keystore
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "ANDROID_KEYSTORE_BASE64 is not set -- an app release cannot ship an unsigned APK." >&2
-            exit 1
-          fi
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/qrdrop-release.jks"
-          cat > app/src-tauri/gen/android/keystore.properties <<PROPS
-          storeFile=$RUNNER_TEMP/qrdrop-release.jks
-          storePassword=$KEYSTORE_PASSWORD
-          keyAlias=$KEY_ALIAS
-          keyPassword=$KEY_PASSWORD
-          PROPS
-
       # An APK per ABI, and the universal one beside them. Each ABI's native
       # library is 8-12 MB stored uncompressed, so the universal APK is 45 MB
       # where an arm64 phone needs about 14 -- and that phone is nearly every
@@ -235,7 +219,9 @@ jobs:
       # All three through android-env.mjs, which remaps the build paths out of
       # the native library. f-droid.org publishes these APKs only if its own
       # build from source matches them byte for byte, and
-      # app-reproducible.yml is where that is proved.
+      # app-reproducible.yml is where that is proved. Signing afterwards with
+      # apksigner changes nothing that comparison reads: it adds a signing
+      # block, which is what f-droid.org copies onto its own build.
       - name: Build the universal APK, one per ABI, and the Play bundle
         working-directory: app
         run: |
@@ -248,33 +234,36 @@ jobs:
       # keeps several versions in one directory. The Gradle flavour names are
       # Tauri's; the ABI names are Android's, which is what a person looks up.
       # A cp of a file that is not there fails the step, so this also asserts
-      # all four exist -- including that none came out as *-unsigned.apk.
-      - name: Name the APKs
+      # all four exist, and that each came out -unsigned: a signed one would
+      # mean a key reached this job.
+      - name: Name the APKs and the bundle
         env:
           VERSION: ${{ needs.check.outputs.version }}
         run: |
-          out=app/src-tauri/gen/android/app/build/outputs/apk
-          mkdir -p apk-out
+          out=app/src-tauri/gen/android/app/build/outputs
+          mkdir -p unsigned
           for pair in universal:universal arm64:arm64-v8a arm:armeabi-v7a x86_64:x86_64; do
             flavor="${pair%%:*}"
             abi="${pair#*:}"
-            cp "$out/$flavor/release/app-$flavor-release.apk" "apk-out/qrdrop-$VERSION-$abi.apk"
+            cp "$out/apk/$flavor/release/app-$flavor-release-unsigned.apk" "unsigned/qrdrop-$VERSION-$abi.apk"
           done
-          ls -l apk-out
+          cp "$out/bundle/universalRelease/app-universal-release.aab" "unsigned/qrdrop-$VERSION.aab"
+          ls -l unsigned
 
-      # Prove the signature rather than assume it. The gradle config is
-      # conditional on keystore.properties existing, which is what keeps a
-      # keyless local build working -- and that same conditional is exactly
-      # how an unsigned APK could reach a Release without anything failing.
-      # apksigner reports the certificate, so this also puts the fingerprint
-      # in the log next to the one in assetlinks.json.
-      #
-      # And prove each versionCode is the one build.gradle.kts means to give
-      # it: the base times ten plus the ABI's rank. That block is a hand-edit
-      # in gen/, which a `tauri android init` would silently remove, and what
+      # Prove each versionCode is the one build.gradle.kts means to give it:
+      # the base times ten plus the ABI's rank. That block is a hand-edit in
+      # gen/, which a `tauri android init` would silently remove, and what
       # would follow is four APKs sharing one code -- which F-Droid cannot
       # tell apart, and which no client would report as anything at all.
-      - name: Verify every APK is signed and carries its own versionCode
+      # Checked here rather than after signing because a signature does not
+      # change it, and because this job is where the tools for it are.
+      #
+      # bundletool reads the bundle's code out of its protobuf manifest, since
+      # aapt2 reads APKs, not bundles. It is pinned by version and hash.
+      - name: Verify every versionCode
+        env:
+          BUNDLETOOL_VERSION: 1.18.3
+          BUNDLETOOL_SHA256: a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29
         run: |
           tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
           # The same arithmetic as build.gradle.kts: digits only from each of
@@ -284,58 +273,119 @@ jobs:
           for pair in universal:0 armeabi-v7a:1 arm64-v8a:2 x86_64:4; do
             abi="${pair%%:*}"
             want=$((base * 10 + ${pair#*:}))
-            apk="$(ls apk-out/*-"$abi".apk)"
-            echo "== $apk"
-            "$tools/apksigner" verify --print-certs "$apk"
+            apk="$(ls unsigned/*-"$abi".apk)"
             got="$("$tools/aapt2" dump badging "$apk" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")"
             if [ "$got" != "$want" ]; then
               echo "$apk has versionCode $got, expected $want -- the per-ABI block in build.gradle.kts is missing or changed." >&2
               exit 1
             fi
-            echo "versionCode $got"
+            echo "$apk versionCode $got"
           done
-
-      # The same two proofs for the bundle, by other means: apksigner and
-      # aapt2 read APKs, not bundles. An AAB is signed as a plain jar, so
-      # keytool reads its certificate, and it must be the APKs' certificate --
-      # a bundle signed with anything else is refused by Play as the wrong
-      # upload key, or worse, accepted on a fresh listing as the key from then
-      # on. bundletool reads the versionCode out of the protobuf manifest; it
-      # is pinned by version and hash, because it runs in the job that holds
-      # the signing key.
-      - name: Verify the Play bundle's certificate and versionCode
-        env:
-          VERSION: ${{ needs.check.outputs.version }}
-          BUNDLETOOL_VERSION: 1.18.3
-          BUNDLETOOL_SHA256: a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29
-        run: |
-          mkdir -p aab-out
-          aab="aab-out/qrdrop-$VERSION.aab"
-          cp app/src-tauri/gen/android/app/build/outputs/bundle/universalRelease/app-universal-release.aab "$aab"
-
-          fingerprint() { tr -d ':' | tr '[:upper:]' '[:lower:]'; }
-          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
-          want_cert="$("$tools/apksigner" verify --print-certs apk-out/*-universal.apk \
-            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | fingerprint)"
-          got_cert="$(keytool -printcert -jarfile "$aab" | sed -n 's/^[[:space:]]*SHA256: //p' | head -1 | fingerprint)"
-          if [ -z "$got_cert" ] || [ "$got_cert" != "$want_cert" ]; then
-            echo "$aab is signed by '$got_cert' and the APKs by '$want_cert' -- Play would take this as a different upload key." >&2
-            exit 1
-          fi
-          echo "certificate $got_cert"
 
           curl -sSfL -o "$RUNNER_TEMP/bundletool.jar" \
             "https://github.com/google/bundletool/releases/download/$BUNDLETOOL_VERSION/bundletool-all-$BUNDLETOOL_VERSION.jar"
           echo "$BUNDLETOOL_SHA256  $RUNNER_TEMP/bundletool.jar" | sha256sum -c -
-          base="$(sed -n 's/^version = "\(.*\)"$/\1/p' app/src-tauri/Cargo.toml | head -1 \
-            | awk -F. '{ printf "%d", ($1+0) * 1000000 + ($2+0) * 1000 + ($3+0) }')"
+          aab="$(ls unsigned/*.aab)"
           want=$((base * 10))
           got="$(java -jar "$RUNNER_TEMP/bundletool.jar" dump manifest --bundle "$aab" --xpath /manifest/@android:versionCode)"
           if [ "$got" != "$want" ]; then
             echo "$aab has versionCode $got, expected $want." >&2
             exit 1
           fi
-          echo "versionCode $got"
+          echo "$aab versionCode $got"
+
+      # In a tarball, not as loose files: the release job downloads every
+      # artifact of the run and copies out anything named *.apk, and an
+      # unsigned APK on the Releases page is a download that will not install.
+      - name: Bundle the unsigned outputs
+        run: tar -cf android-unsigned.tar unsigned
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-unsigned
+          if-no-files-found: error
+          path: android-unsigned.tar
+
+  # The only job that ever holds the Android signing key, and it is kept
+  # small so that statement stays easy to check: no checkout, no
+  # dependencies, no build. What runs is the runner image's own apksigner,
+  # jarsigner and keytool, over the bytes the android job made.
+  #
+  # The key is written into RUNNER_TEMP, not the workspace: the workspace is
+  # what upload-artifact walks, and a keystore that ends up in a release
+  # asset is not a mistake anyone gets to make twice.
+  android-sign:
+    needs: android
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: android-unsigned
+
+      - name: Sign the APKs and the bundle
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "ANDROID_KEYSTORE_BASE64 is not set -- an app release cannot ship an unsigned APK." >&2
+            exit 1
+          fi
+          ks="$RUNNER_TEMP/qrdrop-release.jks"
+          echo "$KEYSTORE_BASE64" | base64 -d > "$ks"
+          tar -xf android-unsigned.tar
+          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          mkdir -p apk-out aab-out
+          for apk in unsigned/*.apk; do
+            # Gradle aligns an unsigned release APK already, uncompressed
+            # native libraries to 16 KiB pages. Checked rather than redone,
+            # because zipalign rewriting the file would make it differ from
+            # the build app-reproducible.yml and f-droid.org compare against.
+            "$tools/zipalign" -c -P 16 4 "$apk" || { echo "$apk is not aligned; signing it would ship an APK that does not install." >&2; exit 1; }
+            "$tools/apksigner" sign --ks "$ks" --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD \
+              --out "apk-out/$(basename "$apk")" "$apk"
+          done
+          aab="aab-out/$(basename unsigned/*.aab)"
+          cp unsigned/*.aab "$aab"
+          jarsigner -keystore "$ks" -storepass:env KEYSTORE_PASSWORD -keypass:env KEY_PASSWORD \
+            -digestalg SHA-256 "$aab" "$KEY_ALIAS"
+          rm -f "$ks"
+
+      # Prove the signatures rather than assume them, and put the fingerprint
+      # in the log next to the one in assetlinks.json. An AAB is signed as a
+      # plain jar, so keytool reads its certificate, and it must be the APKs'
+      # -- a bundle signed with anything else is refused by Play as the wrong
+      # upload key, or worse, accepted on a fresh listing as the key from then
+      # on.
+      - name: Verify every signature, and that all of them are one certificate
+        run: |
+          fingerprint() { tr -d ':' | tr '[:upper:]' '[:lower:]'; }
+          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          want_cert=''
+          for apk in apk-out/*.apk; do
+            echo "== $apk"
+            "$tools/apksigner" verify --print-certs "$apk"
+            cert="$("$tools/apksigner" verify --print-certs "$apk" \
+              | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | fingerprint)"
+            if [ -z "$cert" ] || { [ -n "$want_cert" ] && [ "$cert" != "$want_cert" ]; }; then
+              echo "$apk is signed by '$cert', not '$want_cert'." >&2
+              exit 1
+            fi
+            want_cert="$cert"
+          done
+          aab="$(ls aab-out/*.aab)"
+          # Not -strict: that makes a self-signed signer an error, and every
+          # Android release key is self-signed.
+          jarsigner -verify "$aab"
+          got_cert="$(keytool -printcert -jarfile "$aab" | sed -n 's/^[[:space:]]*SHA256: //p' | head -1 | fingerprint)"
+          if [ -z "$got_cert" ] || [ "$got_cert" != "$want_cert" ]; then
+            echo "$aab is signed by '$got_cert' and the APKs by '$want_cert' -- Play would take this as a different upload key." >&2
+            exit 1
+          fi
+          echo "certificate $got_cert"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -356,8 +406,12 @@ jobs:
           path: aab-out/*.aab
 
   release:
-    needs: [check, desktop, android]
+    needs: [check, desktop, android-sign]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # creates the Release and uploads to it
+      id-token: write # OIDC, for the build provenance attestation
+      attestations: write
     env:
       VERSION: ${{ needs.check.outputs.version }}
     steps:
@@ -920,7 +974,14 @@ jobs:
             exit 0
           }
           if (-not $env:WINGET_PKGS_TOKEN) { throw 'WINGET_PKGS_TOKEN is not set -- winget-pkgs cannot be updated.' }
-          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
+          # Pinned by version and hash rather than aka.ms/wingetcreate/latest:
+          # this step holds WINGET_PKGS_TOKEN, and whatever that redirect
+          # points at today is not something to hand a token to. Move the URL
+          # and the hash together, from the asset on the tool's Releases page.
+          $wingetcreate = 'https://github.com/microsoft/winget-create/releases/download/v1.12.13.0/wingetcreate.exe'
+          Invoke-WebRequest $wingetcreate -OutFile wingetcreate.exe
+          $hash = (Get-FileHash wingetcreate.exe -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne '24042bd37915805615e6cf969ac57c6439124c3fe85823327f5f3fb24bd9ffea') { throw "wingetcreate.exe hashes to $hash, not the pinned release" }
           .\wingetcreate.exe submit --no-open --prtitle $title --token $env:WINGET_PKGS_TOKEN $env:DIR
           if ($LASTEXITCODE -ne 0) { throw "wingetcreate submit exited $LASTEXITCODE" }
 
@@ -946,6 +1007,8 @@ jobs:
   fdroid:
     needs: [check, release]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # force-pushes the fdroid-repo branch with github.token
     # Same guard, same reason as tap: a prerelease gets a Release page but must
     # not move what an installed F-Droid client is offered as an update.
     if: ${{ !contains(needs.check.outputs.version, '-') }}
@@ -971,7 +1034,7 @@ jobs:
       # `pipx install fdroidserver==2.4.5` of its own -- a second copy of that
       # pin, and the one nothing would have moved. uv is what mise's pipx
       # backend installs through.
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         with:
           install_args: uv pipx:fdroidserver
           cache: false

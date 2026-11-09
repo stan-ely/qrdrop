@@ -32,7 +32,7 @@ runs:
     # Actions cache quota, where eviction starts throwing away the Rust caches
     # that actually save minutes. Restoring one took 38 s on Windows, barely
     # quicker than the install it replaced.
-    - uses: jdx/mise-action@v4
+    - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
       with:
         install_args: ${{ inputs.tools }}
         cache: false
@@ -54,7 +54,7 @@ runs:
     # Saved from main only. A tag can restore main's cache but never another
     # tag's, so a cache an app-v* run saves is ~500 MB of quota that nothing
     # will ever read.
-    - uses: Swatinem/rust-cache@v2
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         workspaces: app/src-tauri -> target
         save-if: ${{ github.ref == 'refs/heads/main' }}
