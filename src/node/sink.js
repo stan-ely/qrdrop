@@ -17,34 +17,56 @@
  */
 
 import { createWriteStream } from 'node:fs'
-import { unlink, stat } from 'node:fs/promises'
+import { unlink, lstat } from 'node:fs/promises'
 import { extname, join, resolve, relative, isAbsolute } from 'node:path'
 import { safeFilename } from '../web/sink.js'
 
 /**
- * Finds a name that does not already exist in `dir`, preserving the
- * extension: "report.pdf", "report (2).pdf", "report (3).pdf", ...
+ * Creates the first of "report.pdf", "report (2).pdf", "report (3).pdf", ...
+ * that does not exist in `dir`, and returns its stream open.
  *
  * Silent overwrite is the wrong default for a peer-supplied name: two
  * transfers of "photo.jpg" from two different sessions should not destroy the
  * first one just because they happened to share a filename.
  *
+ * The open is what decides a name is free (`wx`, O_CREAT|O_EXCL), not a look
+ * beforehand. This used to stat each candidate and then open the free one
+ * with `w`, which was two bugs in one. stat follows a symlink, so a dangling
+ * link planted in a shared --out directory under the name a peer would send
+ * read as free, and `w` then wrote the received bytes through it to wherever
+ * it pointed. And anything created between the stat and the open was
+ * truncated. On POSIX O_EXCL refuses an existing name of any kind, a
+ * dangling link included, with no gap between the check and the create.
+ *
+ * Windows needs the lstat as well, and that was measured rather than
+ * assumed: its create-new open follows a file symlink and creates the
+ * target, so `wx` alone wrote the file through a dangling link there. lstat
+ * does not follow, so a link of any kind is skipped as taken. What is left
+ * on Windows is a link made between the lstat and the open, by someone
+ * local who can create symlinks at all, which takes Developer Mode or
+ * elevation.
+ *
  * @param {string} dir
  * @param {string} name
- * @returns {Promise<string>}
+ * @returns {Promise<{ stream: import('node:fs').WriteStream, name: string }>}
  */
-async function nextAvailableName(dir, name) {
+async function createUnique(dir, name) {
   const ext = extname(name)
   const base = name.slice(0, name.length - ext.length)
 
   for (let n = 1; ; n++) {
     const candidate = n === 1 ? name : `${base} (${n})${ext}`
+    const taken = await lstat(join(dir, candidate)).then(() => true, () => false)
+    if (taken) continue
+    const stream = createWriteStream(join(dir, candidate), { flags: 'wx' })
     try {
-      await stat(join(dir, candidate))
-      // Exists; try the next suffix.
-    } catch {
-      // ENOENT (or any other stat failure) means this name is free.
-      return candidate
+      await new Promise((res, rej) => {
+        stream.once('open', res)
+        stream.once('error', rej)
+      })
+      return { stream, name: candidate }
+    } catch (error) {
+      if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'EEXIST') throw error
     }
   }
 }
@@ -61,9 +83,8 @@ export function createFileSink({ outDir }) {
 
   return async manifest => {
     const requested = safeFilename(manifest.name)
-    const name = await nextAvailableName(outDirAbs, requested)
 
-    const target = resolve(outDirAbs, name)
+    const target = resolve(outDirAbs, requested)
     // Belt-and-braces: safeFilename() already reduces the peer's name to a
     // bare basename with no separators, so this should be unreachable. It
     // stays here anyway because "should be unreachable" is not the same
@@ -75,11 +96,9 @@ export function createFileSink({ outDir }) {
       throw new Error(`Refusing to write outside ${outDirAbs}: ${manifest.name}`)
     }
 
-    const stream = createWriteStream(target)
-    await new Promise((res, rej) => {
-      stream.once('open', res)
-      stream.once('error', rej)
-    })
+    // The suffixes createUnique adds are a space, digits and parentheses,
+    // so the check above on the requested name covers every candidate.
+    const { stream, name } = await createUnique(outDirAbs, requested)
 
     return {
       streaming: true,
@@ -112,7 +131,9 @@ export function createFileSink({ outDir }) {
         // complete -- unlink() is what makes "aborted" and "succeeded" tell
         // apart on disk, not just in the CLI's exit code. Best-effort: if the
         // file was never opened, or is already gone, there is nothing to undo.
-        await unlink(target).catch(() => {})
+        // The file created, not the name asked for: with a suffix they differ,
+        // and unlinking the requested name would delete the earlier file.
+        await unlink(join(outDirAbs, name)).catch(() => {})
       },
     }
   }

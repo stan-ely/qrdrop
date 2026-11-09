@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readdir, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -101,4 +101,40 @@ test('does not clobber an existing file of the same name', async t => {
   assert.equal(await readFile(join(dir, 'report.pdf'), 'utf8'), 'first')
   assert.equal(await readFile(join(dir, 'report (2).pdf'), 'utf8'), 'second')
   assert.equal(await readFile(join(dir, 'report (3).pdf'), 'utf8'), 'third')
+})
+
+test('a dangling symlink under the peer\'s name is never written through', async t => {
+  // stat() follows links, so a dangling one used to read as a free name, and
+  // the write that followed went to wherever it pointed.
+  const dir = await mkdtemp(join(tmpdir(), 'qrdrop-sink-'))
+  const elsewhere = await mkdtemp(join(tmpdir(), 'qrdrop-elsewhere-'))
+  t.after(() => Promise.all([rm(dir, { recursive: true, force: true }), rm(elsewhere, { recursive: true, force: true })]))
+  const victim = join(elsewhere, 'victim.txt')
+  try {
+    await symlink(victim, join(dir, 'photo.jpg'), 'file')
+  } catch (error) {
+    // Windows without Developer Mode or elevation may not create symlinks.
+    if (/** @type {NodeJS.ErrnoException} */ (error).code === 'EPERM') return t.skip('cannot create symlinks here')
+    throw error
+  }
+
+  const sink = await createFileSink({ outDir: dir })(manifest('photo.jpg'))
+  assert.equal(sink.name, 'photo (2).jpg')
+  await sink.write(new TextEncoder().encode('received'))
+  await sink.close()
+  await assert.rejects(readFile(victim), { code: 'ENOENT' })
+  assert.equal(await readFile(join(dir, 'photo (2).jpg'), 'utf8'), 'received')
+})
+
+test('an aborted receive under a suffixed name deletes only its own file', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'qrdrop-sink-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const createSink = createFileSink({ outDir: dir })
+  const first = await createSink(manifest('a.bin'))
+  await first.write(new Uint8Array([1]))
+  await first.close()
+  const second = await createSink(manifest('a.bin'))
+  await second.write(new Uint8Array([2]))
+  await second.abort()
+  assert.deepEqual(await readdir(dir), ['a.bin'])
 })
