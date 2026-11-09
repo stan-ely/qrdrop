@@ -532,12 +532,18 @@ impl Attempt {
                             .await;
                     };
                     return match kp.establish_b64url(&theirs, &self.secret, self.role) {
-                        Ok(pairing) => Ok(Won {
-                            network: self.strategy,
-                            room,
-                            peer,
-                            pairing,
-                        }),
+                        Ok(pairing) => {
+                            // Latched: every announce after this is a stranger's
+                            // or a second holder of the code, and answering one
+                            // costs a connection for the length of the transfer.
+                            room.only(&peer);
+                            Ok(Won {
+                                network: self.strategy,
+                                room,
+                                peer,
+                                pairing,
+                            })
+                        }
                         Err(e) => fail(room, e.to_string()).await,
                     };
                 }

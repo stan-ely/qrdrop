@@ -195,6 +195,7 @@ enum Cmd {
         done: oneshot::Sender<Result<usize, SendError>>,
     },
     Resume,
+    Only(String),
     Path {
         peer: String,
         done: oneshot::Sender<Option<SelectedPair>>,
@@ -250,6 +251,11 @@ impl RoomHandle {
         self.sender.resume();
     }
 
+    /// See [`RoomSender::only`].
+    pub fn only(&self, peer: &str) {
+        self.sender.only(peer);
+    }
+
     /// See [`RoomSender::selected_pair`].
     pub async fn selected_pair(&self, peer: &str) -> Option<SelectedPair> {
         self.sender.selected_pair(peer).await
@@ -297,6 +303,15 @@ impl RoomSender {
     /// The app is back in the foreground: redial every relay now.
     pub fn resume(&self) {
         let _ = self.tx.send(Cmd::Resume);
+    }
+
+    /// Signal with `peer` alone from now on: see [`Signaller::only`]. For a
+    /// caller that has latched onto one peer, so that announces under new
+    /// IDs -- which anyone reading the relay can post, code or no code --
+    /// stop costing this side a connection each. Nothing in Trystero has
+    /// this; it changes only what this side answers, never the wire.
+    pub fn only(&self, peer: &str) {
+        let _ = self.tx.send(Cmd::Only(peer.to_owned()));
     }
 
     /// The candidate pair `peer`'s connection is using, once str0m has
@@ -951,6 +966,7 @@ impl State {
                 }
                 self.reannounce(now);
             }
+            Cmd::Only(peer) => self.signaller.only(&peer, &mut self.rtc),
             Cmd::Path { peer, done } => {
                 let pair = self
                     .conn_of

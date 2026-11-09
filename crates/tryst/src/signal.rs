@@ -37,6 +37,25 @@ pub const ANSWERING_TTL: Duration = Duration::from_millis(23_333);
 pub const ANNOUNCE_INTERVAL: Duration = Duration::from_millis(5_333);
 /// The most trickled candidates held for an offer we have not seen yet.
 const MAX_BUFFERED_CANDIDATES: usize = 64;
+/// The most offers out at once that no one has answered, and the most nudges
+/// sent in one [`ANNOUNCE_INTERVAL`].
+///
+/// An announce is `{"peerId": ...}` on a topic anyone reading the relay can
+/// see, with no password in it, and the lower ID answers each new one with a
+/// connection: a certificate, an `Rtc`, an encrypted offer and a signed
+/// event. Uncapped, a stranger who never held the code could post announces
+/// under fresh IDs during a live transfer and have this side build one
+/// connection for each, every one of them scanned per datagram and polled
+/// per turn by the driver. An answer is what proves the password, so only
+/// unanswered offers count here, and a peer that has answered is never
+/// evicted by a stranger.
+///
+/// At the cap the oldest unanswered offer goes, not the newcomer. Refusing
+/// the newcomer would let eight announces, renewed as each offer expired,
+/// keep the real peer out for good; evicting the oldest costs the real peer
+/// only if the flood outpaces one relay round trip, and its next announce
+/// gets a fresh offer. Same choice as the LAN listener's handshakes.
+pub const MAX_UNANSWERED_OFFERS: usize = 8;
 
 /// What a strategy's signalling is made of on the peer-connection side.
 pub trait Connector {
@@ -139,6 +158,16 @@ struct PeerState {
     candidates: HashMap<String, Vec<String>>,
 }
 
+impl PeerState {
+    /// Nothing in flight and nothing held: a state worth forgetting.
+    fn is_idle(&self) -> bool {
+        self.offer.is_none()
+            && self.answering.is_none()
+            && self.connected.is_none()
+            && self.candidates.is_empty()
+    }
+}
+
 /// One strategy's signalling for one room: the offers, answers and candidates
 /// exchanged with other peers, and which connection belongs to which peer.
 #[derive(Debug)]
@@ -153,6 +182,10 @@ pub struct Signaller {
     conns: HashMap<ConnId, Option<String>>,
     outputs: std::collections::VecDeque<Output>,
     left: bool,
+    /// Set by [`Signaller::only`]: the one peer still signalled with.
+    only: Option<String>,
+    /// When each recent nudge went out, at most [`MAX_UNANSWERED_OFFERS`].
+    nudges: std::collections::VecDeque<Instant>,
 }
 
 impl Signaller {
@@ -176,6 +209,90 @@ impl Signaller {
             conns: HashMap::new(),
             outputs: Default::default(),
             left: false,
+            only: None,
+            nudges: Default::default(),
+        }
+    }
+
+    /// From now on signal with `peer` alone. Announces, offers, answers and
+    /// candidates from every other ID are ignored, and connections still
+    /// being negotiated with them are closed. Connected ones are left to the
+    /// room, as in [`Signaller::leave`].
+    ///
+    /// This is the caller saying it has latched: qrdrop pairs with one peer
+    /// and has no use for a second, so after that every announce is either a
+    /// stranger's or a second holder of the code, and answering it with a
+    /// connection only spends this side's resources during the transfer.
+    /// `peer` itself is still answered, so a dropped connection can come back.
+    pub fn only(&mut self, peer: &str, c: &mut impl Connector) {
+        self.only = Some(peer.to_owned());
+        for (p, state) in self.peers.iter_mut() {
+            if p == peer {
+                continue;
+            }
+            let keep = state.connected;
+            if let Some(o) = state.offer.take()
+                && Some(o.conn) != keep
+            {
+                self.conns.remove(&o.conn);
+                c.close(o.conn);
+            }
+            if let Some((a, _)) = state.answering.take()
+                && Some(a) != keep
+            {
+                self.conns.remove(&a);
+                c.close(a);
+            }
+            state.candidates.clear();
+        }
+        // A connected stranger keeps its state, so connected() and
+        // disconnected() still find it; everyone else is forgotten.
+        self.peers.retain(|p, s| p == peer || s.connected.is_some());
+    }
+
+    /// How many peers this signaller holds any state for.
+    #[cfg(test)]
+    pub(crate) fn tracked(&self) -> usize {
+        self.peers.len()
+    }
+
+    /// Whether `peer` is one this signaller still talks to.
+    fn admits(&self, peer: &str) -> bool {
+        self.only.as_deref().is_none_or(|p| p == peer)
+    }
+
+    /// Makes room for one more unanswered offer: if [`MAX_UNANSWERED_OFFERS`]
+    /// are out, the oldest is withdrawn.
+    fn evict_unanswered(&mut self, c: &mut impl Connector) {
+        let unanswered: Vec<(String, Instant)> = self
+            .peers
+            .iter()
+            .filter(|(_, s)| s.connected.is_none())
+            .filter_map(|(p, s)| {
+                s.offer
+                    .as_ref()
+                    .filter(|o| !o.answered)
+                    .map(|o| (p.clone(), o.expires))
+            })
+            .collect();
+        if unanswered.len() < MAX_UNANSWERED_OFFERS {
+            return;
+        }
+        let Some((oldest, _)) = unanswered.into_iter().min_by_key(|(_, t)| *t) else {
+            return;
+        };
+        if let Some(o) = self.peers.get_mut(&oldest).and_then(|s| s.offer.take()) {
+            self.conns.remove(&o.conn);
+            c.close(o.conn);
+        }
+        self.prune(&oldest);
+    }
+
+    /// Forgets `peer` if nothing about it is in flight, so a stream of IDs
+    /// that come to nothing leaves nothing behind.
+    fn prune(&mut self, peer: &str) {
+        if self.peers.get(peer).is_some_and(PeerState::is_idle) {
+            self.peers.remove(peer);
         }
     }
 
@@ -210,7 +327,7 @@ impl Signaller {
             return;
         };
         let Some(msg) = Msg::parse(&m) else { return };
-        if msg.peer == self.self_id || self.is_connected(&msg.peer) {
+        if msg.peer == self.self_id || self.is_connected(&msg.peer) || !self.admits(&msg.peer) {
             return;
         }
         match (msg.offer, msg.answer, msg.candidate) {
@@ -242,14 +359,29 @@ impl Signaller {
 
     fn on_announce(&mut self, relay: usize, peer: &str, now: Instant, c: &mut impl Connector) {
         let leads = self.self_id.as_str() < peer;
-        let state = self.peers.entry(peer.to_owned()).or_default();
-        if state.answering.is_some() || state.offer.as_ref().is_some_and(|o| o.answered) {
+        let known = self.peers.get(peer);
+        if known.is_some_and(|s| s.answering.is_some() || s.offer.as_ref().is_some_and(|o| o.answered)) {
             return;
         }
+        let has_offer = known.is_some_and(|s| s.offer.is_some());
         let topic = self.topics.peer_topic(peer);
-        if !leads && state.offer.is_none() {
+        if !leads && !has_offer {
             // The other side offers. Tell it we are here, on its own topic,
-            // so it need not wait for our next announce on the root.
+            // so it need not wait for our next announce on the root. Each
+            // nudge is a signed event, so a flood of IDs gets at most
+            // MAX_UNANSWERED_OFFERS of them an interval; a real peer missed
+            // here still offers on our next announce. No state is kept.
+            while self
+                .nudges
+                .front()
+                .is_some_and(|&t| now.saturating_duration_since(t) >= ANNOUNCE_INTERVAL)
+            {
+                self.nudges.pop_front();
+            }
+            if self.nudges.len() >= MAX_UNANSWERED_OFFERS {
+                return;
+            }
+            self.nudges.push_back(now);
             let content = json!({"peerId": self.self_id}).to_string();
             self.outputs.push_back(Output::Publish {
                 relay,
@@ -258,16 +390,17 @@ impl Signaller {
             });
             return;
         }
-        if state
-            .offer
-            .as_ref()
+        if known
+            .and_then(|s| s.offer.as_ref())
             .and_then(|o| o.sent.get(&relay))
             .is_some_and(|&until| now < until)
         {
             return;
         }
-        if state.offer.is_none() {
+        if !has_offer {
+            self.evict_unanswered(c);
             let Some((conn, sdp)) = c.offer() else { return };
+            let state = self.peers.entry(peer.to_owned()).or_default();
             let cipher = self.cipher.encrypt(&sdp);
             self.conns.insert(conn, Some(peer.to_owned()));
             state.offer = Some(Offer {
@@ -279,6 +412,7 @@ impl Signaller {
                 sent: HashMap::new(),
             });
         }
+        let state = self.peers.get_mut(peer).expect("made above, or known");
         let offer = state.offer.as_mut().expect("made above");
         offer
             .sent
@@ -305,26 +439,33 @@ impl Signaller {
         c: &mut impl Connector,
     ) -> Option<String> {
         let lower = self.self_id.as_str() < peer;
-        let state = self.peers.entry(peer.to_owned()).or_default();
-        if state.answering.is_some() || state.offer.as_ref().is_some_and(|o| o.answered) {
+        let known = self.peers.get(peer);
+        if known.is_some_and(|s| s.answering.is_some() || s.offer.as_ref().is_some_and(|o| o.answered)) {
             return None;
         }
-        let ours = state.offer.is_some();
+        let ours = known.is_some_and(|s| s.offer.is_some());
         if (ours || has_outgoing_hint) && lower {
             return None;
         }
+        // Decrypted before any state is kept for the peer: an offer that
+        // does not open is a stranger's, and leaves nothing behind.
         let Some(plain) = self.cipher.decrypt(offer) else {
             self.outputs.push_back(Output::WrongPassword {
                 peer: peer.to_owned(),
             });
             return None;
         };
+        let state = self.peers.entry(peer.to_owned()).or_default();
         // Theirs wins: ours is withdrawn.
         if let Some(o) = state.offer.take() {
             self.conns.remove(&o.conn);
             c.close(o.conn);
         }
-        let (conn, answer) = c.answer(&plain)?;
+        let Some((conn, answer)) = c.answer(&plain) else {
+            self.prune(peer);
+            return None;
+        };
+        let state = self.peers.get_mut(peer).expect("made above");
         self.conns.insert(conn, Some(peer.to_owned()));
         state.answering = Some((conn, now + ANSWERING_TTL));
         for key in [offer_id.unwrap_or(""), ""] {
@@ -425,7 +566,7 @@ impl Signaller {
 
     /// A tracker relayed a peer's offer.
     pub fn tracker_offer(&mut self, o: TrackerOffer<'_>, now: Instant, c: &mut impl Connector) {
-        if self.left || o.peer == self.self_id || self.is_connected(o.peer) {
+        if self.left || o.peer == self.self_id || self.is_connected(o.peer) || !self.admits(o.peer) {
             return;
         }
         if let Some(sdp) = self.on_offer(o.peer, o.offer, None, o.has_outgoing, now, c) {
@@ -446,7 +587,7 @@ impl Signaller {
         answer: &str,
         c: &mut impl Connector,
     ) {
-        if self.left || peer == self.self_id {
+        if self.left || peer == self.self_id || !self.admits(peer) {
             return;
         }
         let Some(plain) = self.cipher.decrypt(answer) else {
@@ -536,6 +677,7 @@ impl Signaller {
                 c.close(a);
             }
         }
+        self.peers.retain(|_, s| !s.is_idle());
     }
 
     /// The earliest time an unfinished offer or answer expires, if any.

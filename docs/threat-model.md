@@ -139,6 +139,17 @@ before relying on it. The mechanisms referred to here are described in
   the stats — the ordinary answer under `node-datachannel`, and not a fault.
 - **Relays and trackers see metadata**: that two throwaway keys met on a room,
   when, and roughly how much moved.
+- **Anyone reading a relay can knock on a room.** The room's topic is public
+  on the relay, and an announce carries no password, so a stranger who never
+  held the code can post announces under fresh peer IDs, and the side with the
+  lower ID answers each one by starting a WebRTC connection. They can never
+  get a connection that opens or a frame through (the offer is sealed under
+  the code), but each one costs CPU and memory. The Rust peer (the Rust CLI,
+  and the app's native session) keeps at most eight unanswered offers out, and
+  cuts the oldest for a newcomer. It sends at most eight nudges per announce
+  interval, and once it has paired it answers nobody but its peer. The website and
+  the Node CLI run Trystero's own signalling, which has no such cap, so a
+  sustained flood during their pairing or their transfer can slow them down.
 - **The app keeps a history, and the names in it rest on the device.** The
   desktop and Android apps list past transfers under History: each file's
   name, its size, which way it went, when, by which route, how it ended, and

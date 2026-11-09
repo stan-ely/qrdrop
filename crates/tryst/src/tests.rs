@@ -16,7 +16,8 @@ use serde_json::{Value, json};
 use crate::crypto::{SignalCipher, Topics, nostr_kind};
 use crate::room::{CloseReason, Event, HANDSHAKE_TIMEOUT, Room, RoomConfig, WRONG_PASSWORD};
 use crate::signal::{
-    ANSWERING_TTL, ConnId, Connector, OFFER_POST_ANSWER_TTL, OFFER_TTL, Output, Signaller,
+    ANNOUNCE_INTERVAL, ANSWERING_TTL, ConnId, Connector, MAX_UNANSWERED_OFFERS,
+    OFFER_POST_ANSWER_TTL, OFFER_TTL, Output, Signaller,
     Strategy, TrackerOffer,
 };
 use crate::vectors::unhex;
@@ -884,4 +885,135 @@ fn a_second_connection_to_a_connected_peer_is_closed() {
     s.reclaim(three, &mut c);
     s.reclaim(one, &mut c); // bound to a peer: not reclaimable
     assert_eq!(c.closed, vec![two, three]);
+}
+
+/// Connections the fake made and has not been asked to close.
+fn open(c: &Fake) -> usize {
+    c.offers.len() + c.answers.len() - c.closed.len()
+}
+
+/// The offer `s` just published to `peer`, as its JSON.
+fn offer_to(s: &mut Signaller, peer: &str) -> Value {
+    let topic = Topics::new("qrdrop", "room").peer_topic(peer);
+    outputs(s)
+        .into_iter()
+        .find_map(|o| match o {
+            Output::Publish { topic: t, content, .. }
+                if t == topic && content.contains("offerId") =>
+            {
+                serde_json::from_str(&content).ok()
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no offer to {peer}"))
+}
+
+/// An announce carries no password, so anyone reading the relay can post one
+/// under a fresh ID. Before the cap, each cost the lower ID a connection.
+#[test]
+fn a_flood_of_announces_keeps_at_most_eight_offers_out() {
+    let now = Instant::now();
+    let mut s = Signaller::new(Strategy::Nostr, "qrdrop", "room", "pw", "AAAA");
+    let mut c = Fake::default();
+    let root = s.topics().root().to_owned();
+    let announce = |id: &str| json!({ "peerId": id }).to_string();
+    let cipher = SignalCipher::new("pw", "qrdrop", "room");
+
+    // The real peer announces, is offered to, and answers.
+    s.handle_topic(0, &root, &announce("real"), now, &mut c);
+    let offer = offer_to(&mut s, "real");
+    let answer =
+        json!({"peerId": "real", "offerId": offer["offerId"], "answer": cipher.encrypt("v=0")});
+    s.handle_topic(0, &s.self_topic().to_owned(), &answer.to_string(), now, &mut c);
+    assert_eq!(c.accepted.len(), 1);
+    let real = c.accepted[0].0;
+
+    for i in 0..200u64 {
+        let at = now + Duration::from_millis(i);
+        s.handle_topic(0, &root, &announce(&format!("stranger{i:03}")), at, &mut c);
+        assert!(open(&c) <= MAX_UNANSWERED_OFFERS + 1, "{} open at {i}", open(&c));
+    }
+    outputs(&mut s);
+    assert_eq!(open(&c), MAX_UNANSWERED_OFFERS + 1);
+    assert!(!c.closed.contains(&real), "a stranger evicted the answered offer");
+    // Only what is still in flight is remembered.
+    assert_eq!(s.tracked(), MAX_UNANSWERED_OFFERS + 1);
+
+    // The newest strangers hold the slots, so a real peer announcing now
+    // still gets an offer, at the cost of the oldest of them.
+    let late = now + Duration::from_secs(1);
+    s.handle_topic(0, &root, &announce("second"), late, &mut c);
+    offer_to(&mut s, "second");
+    assert_eq!(open(&c), MAX_UNANSWERED_OFFERS + 1);
+}
+
+/// The higher ID answers an announce with a nudge, a signed event of its
+/// own, and keeps no state for it. A flood gets a handful a window.
+#[test]
+fn nudges_are_rationed_and_leave_nothing_behind() {
+    let now = Instant::now();
+    let mut s = Signaller::new(Strategy::Nostr, "qrdrop", "room", "pw", "zzzz");
+    let mut c = Fake::default();
+    let root = s.topics().root().to_owned();
+    for i in 0..100 {
+        s.handle_topic(0, &root, &json!({ "peerId": format!("A{i:03}") }).to_string(), now, &mut c);
+    }
+    assert_eq!(outputs(&mut s).len(), MAX_UNANSWERED_OFFERS);
+    assert_eq!(s.tracked(), 0);
+    assert!(c.offers.is_empty());
+    let later = now + ANNOUNCE_INTERVAL;
+    s.handle_topic(0, &root, &json!({ "peerId": "A999" }).to_string(), later, &mut c);
+    assert_eq!(outputs(&mut s).len(), 1, "the window moves on");
+
+    // An offer under the wrong password leaves nothing either.
+    let bad = SignalCipher::new("other", "qrdrop", "room");
+    for i in 0..50 {
+        let m = json!({"peerId": format!("B{i:03}"), "offerId": "o", "offer": bad.encrypt("v=0")});
+        s.handle_topic(0, &s.self_topic().to_owned(), &m.to_string(), later, &mut c);
+    }
+    assert_eq!(s.tracked(), 0);
+    assert!(c.answers.is_empty());
+}
+
+/// Once the caller has latched, nobody else is signalled with, and what was
+/// being negotiated with others is closed; the latched peer can still come
+/// back after a drop.
+#[test]
+fn only_stops_answering_everyone_but_the_peer() {
+    let now = Instant::now();
+    let mut s = Signaller::new(Strategy::Nostr, "qrdrop", "room", "pw", "AAAA");
+    let mut c = Fake::default();
+    let root = s.topics().root().to_owned();
+    let announce = |id: &str| json!({ "peerId": id }).to_string();
+    let cipher = SignalCipher::new("pw", "qrdrop", "room");
+
+    s.handle_topic(0, &root, &announce("real"), now, &mut c);
+    let offer = offer_to(&mut s, "real");
+    let answer =
+        json!({"peerId": "real", "offerId": offer["offerId"], "answer": cipher.encrypt("v=0")});
+    s.handle_topic(0, &s.self_topic().to_owned(), &answer.to_string(), now, &mut c);
+    let real = c.accepted[0].0;
+    s.connected(real, &mut c);
+    s.handle_topic(0, &root, &announce("other"), now, &mut c);
+    outputs(&mut s);
+    let other = *c.offers.last().unwrap();
+
+    s.only("real", &mut c);
+    assert_eq!(c.closed, vec![other]);
+    assert_eq!(s.tracked(), 1);
+
+    // A new announce, an offer under the right password, an answer to a
+    // stale offer: none of them reaches the connector.
+    let made = c.offers.len() + c.answers.len();
+    s.handle_topic(0, &root, &announce("stranger"), now, &mut c);
+    let offer = json!({"peerId": "BBBB", "offerId": "o", "offer": cipher.encrypt("v=0")});
+    s.handle_topic(0, &s.self_topic().to_owned(), &offer.to_string(), now, &mut c);
+    assert!(outputs(&mut s).is_empty());
+    assert_eq!(c.offers.len() + c.answers.len(), made);
+
+    // The latched peer drops and announces again: it is offered to.
+    s.disconnected(real);
+    outputs(&mut s);
+    s.handle_topic(0, &root, &announce("real"), now + Duration::from_secs(1), &mut c);
+    offer_to(&mut s, "real");
 }
