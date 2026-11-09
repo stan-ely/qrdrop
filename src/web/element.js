@@ -894,7 +894,8 @@ export class QRDropElement extends HTMLElement {
 
   /**
    * Reads a `#qrdrop:…` code out of location.hash, clears it, and starts a
-   * receive. A no-op unless the component is idle on the choose screen.
+   * receive. Only on the choose screen: anywhere else a code is cleared and
+   * refused with a toast, and any other hash is left alone.
    *
    * The hash is cleared immediately, before the code inside it is even
    * decoded, via replaceState rather than a normal navigation (which would add
@@ -904,9 +905,24 @@ export class QRDropElement extends HTMLElement {
    * problem because it never went in a URL at all.
    */
   _consumeHashCode() {
-    if (this._state.screen !== 'choose') return
     const hash = location.hash.slice(1)
     if (!hash) return
+    if (this._state.screen !== 'choose') {
+      // Busy: the code is refused, and it is still cleared. This used to
+      // return before the replaceState, so a code that arrived mid-transfer
+      // stayed in the address bar, was copied into every entry the back
+      // guard pushes, and was joined automatically on the next load -- a
+      // pairing the person had every reason to think had been ignored. Only
+      // a code is cleared here; an ordinary anchor is the page's business.
+      try {
+        decodePairing(hash)
+      } catch {
+        return
+      }
+      history.replaceState(history.state, '', location.pathname + location.search)
+      this._toast('Finish this transfer first.')
+      return
+    }
     history.replaceState(null, '', location.pathname + location.search)
     try {
       const { secret, locator } = decodePairing(hash)
