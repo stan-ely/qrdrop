@@ -36,6 +36,73 @@ pub trait Sink: Send + 'static {
     fn abort(self: Box<Self>);
 }
 
+pub use qrdrop_protocol::{is_deceptive, printable};
+
+/// `safeFilename` in `src/web/sink.js`, rule for rule: the last path
+/// component, without [`is_deceptive`] characters, leading dots or
+/// characters Windows reserves, cut to 180 UTF-16 units on a character
+/// boundary, without the trailing dots and spaces Windows would silently
+/// drop, and never a Windows device name. A name is about to become a path
+/// on this side of the boundary, and a separator surviving into `dir.join`
+/// would be a path traversal. Outside the `fs` feature because the app's
+/// sink, which has its own, needs this one too.
+pub fn safe_filename(name: &str) -> String {
+    const FALLBACK: &str = "received.bin";
+    let cleaned: String = name.chars().filter(|c| !is_deceptive(*c)).collect();
+    let last = cleaned
+        .split(['/', '\\'])
+        .rfind(|s| !s.is_empty())
+        .unwrap_or("");
+    let last: String = last
+        .trim_start_matches('.')
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    // The JS trims, slices 180 UTF-16 units by code point, then drops
+    // trailing dots and spaces, which the cut can expose.
+    let trimmed = last.trim();
+    let mut out = String::new();
+    let mut units = 0;
+    for c in trimmed.chars() {
+        units += c.len_utf16();
+        if units > 180 {
+            break;
+        }
+        out.push(c);
+    }
+    let out = out.trim_end_matches(['.', ' ']).to_owned();
+    if out.is_empty() || windows_reserved(&out) {
+        return FALLBACK.into();
+    }
+    out
+}
+
+/// `WINDOWS_RESERVED` in `src/web/sink.js`: CON, PRN, AUX, NUL, CONIN$,
+/// CONOUT$, and COM or LPT with one of 0-9 or a superscript 1-3, with or
+/// without an extension, and with spaces before the dot, which Win32 strips.
+/// Superscripts and 0 were missed before, as was `con .txt`.
+fn windows_reserved(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    let stem = lower.split('.').next().unwrap_or("").trim_end();
+    if matches!(stem, "con" | "prn" | "aux" | "nul" | "conin$" | "conout$") {
+        return true;
+    }
+    let Some(rest) = stem.strip_prefix("com").or_else(|| stem.strip_prefix("lpt")) else {
+        return false;
+    };
+    let mut chars = rest.chars();
+    matches!(
+        (chars.next(), chars.next()),
+        (Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
+    )
+}
+
 #[cfg(feature = "fs")]
 pub use files::*;
 
@@ -45,7 +112,7 @@ mod files {
     use std::io::{self, Read, Write};
     use std::path::{Path, PathBuf};
 
-    use super::{Sink, Source};
+    use super::{Sink, Source, safe_filename};
 
     /// A file on disk, sent under its own name.
     pub struct FileSource {
@@ -189,60 +256,6 @@ mod files {
         format!("{stem} ({n}){ext}")
     }
 
-    /// `safeFilename` in `src/web/sink.js`: the last path component, without
-    /// control characters, leading dots or characters Windows reserves, cut
-    /// to 180 characters, and never a Windows device name. A name is about
-    /// to become a path on this side of the boundary, and a separator
-    /// surviving into `dir.join` would be a path traversal.
-    pub fn safe_filename(name: &str) -> String {
-        const FALLBACK: &str = "received.bin";
-        let cleaned: String = name
-            .chars()
-            .filter(|c| !matches!(*c as u32, 0..=0x1f | 0x7f))
-            .collect();
-        let last = cleaned
-            .split(['/', '\\'])
-            .rfind(|s| !s.is_empty())
-            .unwrap_or("");
-        let last: String = last
-            .trim_start_matches('.')
-            .chars()
-            .map(|c| {
-                if matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') {
-                    '_'
-                } else {
-                    c
-                }
-            })
-            .collect();
-        // The JS trims, then slices 180 UTF-16 units.
-        let trimmed = last.trim();
-        let mut out = String::new();
-        let mut units = 0;
-        for c in trimmed.chars() {
-            units += c.len_utf16();
-            if units > 180 {
-                break;
-            }
-            out.push(c);
-        }
-        if out.is_empty() || windows_reserved(&out) {
-            return FALLBACK.into();
-        }
-        out
-    }
-
-    /// `/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i`
-    fn windows_reserved(name: &str) -> bool {
-        let lower = name.to_ascii_lowercase();
-        let stem = lower.split('.').next().unwrap_or("");
-        let b = stem.as_bytes();
-        matches!(stem, "con" | "prn" | "aux" | "nul")
-            || (b.len() == 4
-                && (stem.starts_with("com") || stem.starts_with("lpt"))
-                && (b'1'..=b'9').contains(&b[3]))
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -260,7 +273,14 @@ mod files {
                 ("CON.txt", "received.bin"),
                 ("com1.log", "received.bin"),
                 ("console.log", "console.log"),
-                ("com0", "com0"),
+                ("com0", "received.bin"),
+                ("lpt9.txt", "received.bin"),
+                ("con .txt", "received.bin"),
+                ("CONIN$", "received.bin"),
+                ("conout$.log", "received.bin"),
+                ("com10", "com10"),
+                ("report.pdf. . ", "report.pdf"),
+                ("...", "received.bin"),
                 ("tab\tin", "tabin"),
                 ("  spaced  ", "spaced"),
                 ("", "received.bin"),
@@ -268,6 +288,27 @@ mod files {
                 assert_eq!(safe_filename(given), want, "{given:?}");
             }
             assert_eq!(safe_filename(&"x".repeat(300)).len(), 180);
+        }
+
+        #[test]
+        fn deceptive_characters_are_gone_from_names_and_visible_in_print() {
+            use crate::io::{is_deceptive, printable};
+            let c = |n: u32| char::from_u32(n).unwrap();
+            let rlo = format!("invoice{}fdp.exe", c(0x202e));
+            assert_eq!(safe_filename(&rlo), "invoicefdp.exe");
+            let csi = format!("a{}b{}c{}d", c(0x9b), c(0xfeff), c(0x200b));
+            assert_eq!(safe_filename(&csi), "abcd");
+            for n in [0x1b, 0x85, 0x061c, 0x200e, 0x2066, 0x2069, 0xfeff] {
+                assert!(is_deceptive(c(n)), "{n:x}");
+            }
+            assert!(!is_deceptive(c(0xe9)) && !is_deceptive(c(0x1f600)));
+            let shown = printable(&format!("x{}[2Ky{}z", c(0x1b), c(0x202e)));
+            assert_eq!(shown, ["x", "u{1b}[2Ky", "u{202e}z"].join("\\"));
+            // Superscript device names, and a cut that cannot split a pair.
+            assert_eq!(safe_filename(&format!("COM{}.txt", c(0xb9))), "received.bin");
+            let wide = c(0x1f600).to_string().repeat(100);
+            let cut = safe_filename(&wide);
+            assert_eq!(cut.chars().count(), 90, "180 units is 90 astral characters");
         }
 
         #[test]

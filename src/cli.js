@@ -34,7 +34,7 @@ import { nodeLanPlatform } from './node/lan.js'
 import { encodeSecretURL, decodePairing } from './core/secret.js'
 import { dialRendezvous } from './transport/rendezvous.js'
 import { listenOffline } from './node/lan-server.js'
-import { bytes as formatBytes } from './core/format.js'
+import { bytes as formatBytes, printable } from './core/format.js'
 import {
   relayCapMessage, relayCapDeclineMessage, pathDescription, meteredWarning,
   METERED_WARN_BYTES, PEER_DISCONNECTED, LAN_CLOSED,
@@ -711,7 +711,12 @@ async function runReceive({ code, outDir, assumeYes, relays, strategy, lan: useL
         onPeerLan: msg => lan?.handle(msg),
         onFileDone: file => resolve({ kind: 'done', file }),
         onOffer: ({ manifest, accept, decline }) => {
-          const describe = `${manifest.name} (${formatBytes(manifest.size)})`
+          // The peer chose this name, and every line below prints it, the
+          // Accept prompt among them: escaped, or an ANSI or OSC sequence in
+          // it redraws the very question being answered. The sink is handed
+          // the manifest itself and makes its own safe filename.
+          const shown = printable(manifest.name)
+          const describe = `${shown} (${formatBytes(manifest.size)})`
           // Fire-and-forget from onOffer's point of view: onOffer itself is
           // synchronous (see receiver.js), so the accept/decline prompt has
           // to run after it returns rather than inside it.
@@ -719,14 +724,14 @@ async function runReceive({ code, outDir, assumeYes, relays, strategy, lan: useL
             try {
               if (manifest.size > RELAYED_MAX_BYTES && await paired.isRelayed()) {
                 const refusal = relayCapDeclineMessage({
-                  name: manifest.name, size: manifest.size, limit: RELAYED_MAX_BYTES,
+                  name: shown, size: manifest.size, limit: RELAYED_MAX_BYTES,
                 })
                 process.stdout.write(`\n${style.warn(`Refused: ${refusal}`)}\n`)
                 await decline()
                 resolve({ kind: 'declined' })
                 return
               }
-              await reportPath(paired, { name: manifest.name, size: manifest.size }, exchange)
+              await reportPath(paired, { name: shown, size: manifest.size }, exchange)
 
               const ok = assumeYes || await prompter.confirm(`\nIncoming: ${describe}. Accept?`)
               if (!ok) {

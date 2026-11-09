@@ -14,7 +14,7 @@
  * scripts/build-site.mjs), so the disclosure has one home.
  */
 import { h } from '../../src/web/vdom.js'
-import { bytes } from '../../src/core/format.js'
+import { bytes, printable } from '../../src/core/format.js'
 import { pathDescription, LAN_PATH, QUIC_PATH } from '../../src/core/messages.js'
 
 /**
@@ -331,7 +331,8 @@ function savedIn({ location, name }) {
  */
 function historyEntry(entry) {
   const ok = entry.outcome === 'sent' || entry.outcome === 'received' || entry.outcome === 'beamed'
-  const title = entry.kind === 'text' ? 'Message' : entry.name ?? 'Unknown file'
+  // A received name is the peer's, kept as it came: printable(), as view.js does.
+  const title = entry.kind === 'text' ? 'Message' : entry.name != null ? printable(entry.name) : 'Unknown file'
   const facts = [
     entry.direction === 'sent' ? 'Sent' : entry.direction === 'received' ? 'Received' : null,
     entry.size === null ? null : bytes(entry.size),

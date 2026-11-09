@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use qrdrop_protocol::{
     CodeError, LanListen, Locator, NetworkPath, PEER_DISCONNECTED, Role, Secret,
 };
-use qrdrop_session::io::{FileSink, FileSource};
+use qrdrop_session::io::{FileSink, FileSource, printable};
 use qrdrop_session::networks::STUN_SERVERS;
 use qrdrop_session::path::{RELAYED_MAX_BYTES, combine};
 use qrdrop_session::rendezvous::OfflineListener;
@@ -570,15 +570,20 @@ async fn decide(
     assume_yes: bool,
 ) -> Result<Decision, Error> {
     let style = Style::stdout();
-    let describe = format!("{name} ({})", messages::bytes(size));
+    // The peer chose this name, and every line below prints it, the Accept
+    // prompt among them: escaped, or an ANSI or OSC sequence in it redraws
+    // the very question being answered. The sink gets the name itself, and
+    // makes its own safe filename of it.
+    let shown = printable(&name);
+    let describe = format!("{shown} ({})", messages::bytes(size));
     let mine = handle.path().await;
     if size > RELAYED_MAX_BYTES && mine == NetworkPath::Relay {
-        let refusal = messages::relay_cap_decline(&name, size);
+        let refusal = messages::relay_cap_decline(&shown, size);
         println!("\n{}", style.warn(&format!("Refused: {refusal}")));
         handle.decline();
         return Ok(Decision::Declined);
     }
-    announce(combine(mine, theirs), &name, size);
+    announce(combine(mine, theirs), &shown, size);
     let ok = assume_yes
         || prompter
             .confirm(&format!("\nIncoming: {describe}. Accept?"))

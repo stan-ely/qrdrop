@@ -33,7 +33,9 @@ mod transfer;
 mod vectors;
 
 pub use code::{CodeError, Locator, SECRET_BYTES, Secret};
-pub use control::{Control, DEFAULT_MIME, LanListen, Manifest, NetworkPath, truncate_utf16};
+pub use control::{
+    Control, DEFAULT_MIME, LanListen, Manifest, NetworkPath, is_deceptive, printable, truncate_utf16,
+};
 pub use digest::{Chain, equal_hex, hex};
 pub use frame::{
     CHUNK_SIZE, CONTROL_SEQ, Expect, FrameError, FrameKey, HEADER_BYTES, Header, MAX_FRAME_BYTES,

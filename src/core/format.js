@@ -43,3 +43,32 @@ export function bytes(n) {
   while (v >= 1024 && i < units.length - 1) { v /= 1024; i++ }
   return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[i]}`
 }
+
+/**
+ * The characters a peer can use to make text say something other than what
+ * it is: C0 and C1 controls and DEL, which a terminal acts on (cursor moves,
+ * erasing a line, OSC 52 writing the clipboard), and the invisible and
+ * bidirectional formatting characters, which reorder or hide what is drawn
+ * around them anywhere text is shown. U+202E between "invoice" and
+ * "fdp.exe" makes the name read as "invoiceexe.pdf".
+ *
+ * One list, used by printable() below and by safeFilename (web/sink.js), and
+ * spelled out again in Rust as qrdrop-session's `io::is_deceptive`, which
+ * must stay the same set.
+ */
+export const DECEPTIVE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/gu
+
+/**
+ * Peer-supplied text made safe to show: every DECEPTIVE character written
+ * out as a visible `\u{…}` escape rather than dropped, so the trick is
+ * visible where it would otherwise have worked. For the manifest's name and
+ * the peer's own error message, on the CLI's terminal and in the web view
+ * alike -- both printed them raw, and the Accept prompt is exactly the line a
+ * peer would want to redraw.
+ *
+ * @param {unknown} text
+ * @returns {string}
+ */
+export function printable(text) {
+  return String(text).replace(DECEPTIVE, c => `\\u{${c.codePointAt(0)?.toString(16)}}`)
+}

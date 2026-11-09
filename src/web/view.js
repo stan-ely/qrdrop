@@ -48,7 +48,11 @@
  */
 
 import { h } from './vdom.js'
-import { bytes, duration } from '../core/format.js'
+// printable() on every name this file draws: the receiver's names came from
+// the peer, and a bidi override or an invisible character in one reorders
+// what the person reads on the very screen where they decide to accept it.
+// Text nodes made it inert as markup, never as text.
+import { bytes, duration, printable } from '../core/format.js'
 import { pathDescription, meteredWarning, LAN_PATH, QUIC_PATH } from '../core/messages.js'
 // A value import, not just a type -- checked once against beam.js's own
 // module top level before relying on it here: it defines constants and
@@ -220,7 +224,7 @@ function pathBadge(state) {
   // side has is the size the warning should be about.
   const subject = state.file ?? state.offer
   const warning = subject && state.path && !state.lan
-    ? meteredWarning({ name: subject.name, size: subject.size, path: state.path })
+    ? meteredWarning({ name: printable(subject.name), size: subject.size, path: state.path })
     : null
 
   return h('div', { class: 'path-info', 'aria-live': 'polite' }, [
@@ -386,7 +390,7 @@ export function dialogContent(state, dispatch) {
     return [
       h('h2', { class: 'sheet-title', tabindex: '-1', autofocus: true }, 'Beam without a network?'),
       h('div', { class: 'sheet-body' }, [
-        h('p', { class: 'filename' }, `${state.file.name} (${bytes(state.file.size)})`),
+        h('p', { class: 'filename' }, `${printable(state.file.name)} (${bytes(state.file.size)})`),
         h('p', { class: 'callout danger', role: 'note' }, BEAM_WARNING),
         // The long form of BEAM_KEEP_SHOWING, said once where there is room:
         // the reason the sender cannot stop early is that this screen is never
@@ -408,7 +412,7 @@ export function dialogContent(state, dispatch) {
     return [
       h('h2', { class: 'sheet-title', tabindex: '-1', autofocus: true }, 'Before you accept'),
       h('div', { class: 'sheet-body' }, [
-        h('p', { class: 'filename' }, `${state.offer.name} (${bytes(state.offer.size)})`),
+        h('p', { class: 'filename' }, `${printable(state.offer.name)} (${bytes(state.offer.size)})`),
 
         // The receiver's half of BEAM_WARNING. This sheet opens itself the
         // moment the manifest decodes and nothing is written before Accept,
@@ -1177,7 +1181,7 @@ function receive(state, dispatch) {
  * @param {{ name: string, size: number }} item
  */
 function subject(state, item) {
-  const name = state.isText && item.name === TEXT_NAME ? 'A message' : item.name
+  const name = state.isText && item.name === TEXT_NAME ? 'A message' : printable(item.name)
   return `${name} (${bytes(item.size)})`
 }
 
@@ -1266,7 +1270,7 @@ function verifyStatus(state, dispatch) {
       h('button', { class: 'btn primary', type: 'button', onclick: () => dispatch('verify:confirm') },
         state.isText && state.file?.name === TEXT_NAME
           ? 'They match — send the message'
-          : `They match — send ${state.file?.name ?? 'the file'}`),
+          : `They match — send ${state.file ? printable(state.file.name) : 'the file'}`),
 
       // The other half of the question this screen asks. Without it the
       // screen offers one answer and a neutral Cancel, so a user looking at
@@ -1516,7 +1520,7 @@ function done(state, dispatch) {
       : h('p', { class: 'outcome-message' }, outcomeMessage(state)),
     h('div', { class: 'stack' }, [
       state.file && SUCCESS_OUTCOMES.has(state.outcome ?? '') && !(state.isText && state.file.name === TEXT_NAME)
-        ? h('p', { class: 'filename' }, state.file.name)
+        ? h('p', { class: 'filename' }, printable(state.file.name))
         : null,
       // The app saves without asking, so this is the only place the person
       // learns where their file went. The full relative location rather than
@@ -1789,7 +1793,7 @@ function beamSend(state, dispatch) {
     // confirm sheet before this screen existed; see its comment for why it is
     // not repeated here.
     h('p', { class: 'beam-meta' }, [
-      state.file ? h('span', { class: 'filename' }, `${state.file.name} · ${bytes(state.file.size)}`) : null,
+      state.file ? h('span', { class: 'filename' }, `${printable(state.file.name)} · ${bytes(state.file.size)}`) : null,
       h('span', { class: 'tag danger' }, BEAM_TAG),
     ]),
 
@@ -1923,7 +1927,7 @@ function beamReceive(state, dispatch) {
       // the file (once the manifest has named it) and BEAM_TAG. BEAM_WARNING
       // itself is in the offer sheet, which opens before anything is saved.
       h('p', { class: 'beam-meta' }, [
-        state.offer ? h('span', { class: 'filename' }, `${state.offer.name} · ${bytes(state.offer.size)}`) : null,
+        state.offer ? h('span', { class: 'filename' }, `${printable(state.offer.name)} · ${bytes(state.offer.size)}`) : null,
         h('span', { class: 'tag danger' }, BEAM_TAG),
       ]),
 

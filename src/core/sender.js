@@ -19,6 +19,7 @@
 import { CHUNK_SIZE, TYPE_CHUNK, seal } from './frame.js'
 import { sendControl } from './control.js'
 import { EMPTY_CHAIN, chainHash, hex } from './digest.js'
+import { printable } from './format.js'
 
 // Pause above HIGH_WATER, resume once the channel drains to LOW_WATER. Without
 // this the send loop will happily queue an entire file into the SCTP buffer and
@@ -132,7 +133,8 @@ export async function sendFile({ channel, key, file, fileSeq, control, nextContr
   })
 
   const reply = await control.next(['accept', 'decline', 'error'], fileSeq)
-  if (reply.t === 'error') throw new Error('Peer refused the transfer: ' + reply.message)
+  // The peer's own words, escaped: the CLI prints this, and the web view shows it.
+  if (reply.t === 'error') throw new Error('Peer refused the transfer: ' + printable(reply.message))
   if (reply.t === 'decline') return { declined: true }
 
   await onAccept?.()
@@ -173,7 +175,7 @@ export async function sendFile({ channel, key, file, fileSeq, control, nextContr
   })
 
   const finish = await control.next(['done', 'error'], fileSeq)
-  if (finish.t === 'error') throw new Error('Peer could not complete the transfer: ' + finish.message)
+  if (finish.t === 'error') throw new Error('Peer could not complete the transfer: ' + printable(finish.message))
 
   return { declined: false, digest: hex(digest) }
 }

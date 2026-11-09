@@ -14,6 +14,43 @@ use crate::frame::{
 
 pub const DEFAULT_MIME: &str = "application/octet-stream";
 
+/// `DECEPTIVE` in `src/core/format.js`, which must stay the same set: C0 and
+/// C1 controls and DEL, which a terminal acts on, and the invisible and
+/// bidirectional formatting characters, which reorder or hide the text
+/// around them wherever it is drawn. U+202E between "invoice" and "fdp.exe"
+/// makes a name read as "invoiceexe.pdf".
+pub fn is_deceptive(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00..=0x1f
+            | 0x7f..=0x9f
+            | 0x061c
+            | 0x200b..=0x200f
+            | 0x202a..=0x202e
+            | 0x2060..=0x2064
+            | 0x2066..=0x2069
+            | 0xfeff
+    )
+}
+
+/// `printable` in `src/core/format.js`: peer-supplied text with every
+/// [`is_deceptive`] character written out as a visible escape, for the
+/// terminal. The Accept prompt printed the manifest's name raw, so a peer
+/// could redraw the very line the person was answering, or write their
+/// clipboard through OSC 52.
+pub fn printable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if is_deceptive(c) {
+            out.push('\\');
+            out.push_str(&format!("u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// An `error` message is cut to this many UTF-16 code units, as the JS does.
 pub const ERROR_MESSAGE_UNITS: usize = 200;
 

@@ -389,3 +389,14 @@ test('a failed text receive shows no text, and a sent one shows none either', ()
   assert.match(text, /Message sent/)
   assert.ok(![...walk(screenTree(sent, 'done'))].some(n => n.props?.id === 'done-text'))
 })
+
+test('a name the peer chose is drawn with its bidi and control characters visible, not obeyed', () => {
+  // Built here rather than written in the file: an override character in the
+  // source would itself reorder what anyone reading this test sees.
+  const rlo = String.fromCodePoint(0x202e)
+  const name = `invoice${rlo}fdp.exe`
+  const offered = state({ screen: 'verify', role: 'receiver', offer: { name, size: 12 } })
+  const text = textOf(screenTree(offered, 'verify'))
+  assert.ok(!text.includes(rlo), 'the override reached the screen')
+  assert.ok(text.includes(['invoice', 'u{202e}fdp.exe'].join(String.fromCharCode(92))), text)
+})

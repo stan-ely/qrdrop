@@ -185,7 +185,8 @@ impl fmt::Display for Error {
         match self {
             Error::Frame(e) => e.fmt(f),
             Error::Runt => f.write_str("Runt frame"),
-            Error::Malformed(m) => f.write_str(m),
+            // serde's message quotes the offending value, which the peer chose.
+            Error::Malformed(m) => f.write_str(&crate::printable(m)),
             Error::OfferWhileBusy => {
                 f.write_str("Peer offered a file while one was already in flight")
             }
@@ -197,9 +198,10 @@ impl fmt::Display for Error {
             Error::ChunkCountMismatch => f.write_str("Chunk count mismatch"),
             Error::SizeMismatch => f.write_str("Size mismatch"),
             Error::DigestMismatch => f.write_str("Digest mismatch"),
-            Error::PeerRefused(m) => write!(f, "Peer refused the transfer: {m}"),
+            // The peer's own words, so escaped: this is what the CLI prints.
+            Error::PeerRefused(m) => write!(f, "Peer refused the transfer: {}", crate::printable(m)),
             Error::PeerCouldNotComplete(m) => {
-                write!(f, "Peer could not complete the transfer: {m}")
+                write!(f, "Peer could not complete the transfer: {}", crate::printable(m))
             }
             Error::PauseTimeout => f.write_str("Peer paused the transfer and never resumed"),
             Error::PeerDisconnected => f.write_str(crate::PEER_DISCONNECTED),
