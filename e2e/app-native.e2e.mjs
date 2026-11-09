@@ -15,10 +15,13 @@
  * Windows only, for that reason: WebView2 is the one webview here with a CDP
  * port to attach to.
  *
- * 1. The app sends. A native send needs a path, which only the platform's
- *    picker or a window drop gives up, and neither can be driven from here;
- *    so the file goes in through `sendFile`, the component's one public
- *    entry, exactly as the share handoff and a window drop hand it over.
+ * 0. A script in the page names a path nobody gave the app, and the native
+ *    commands refuse it (sink.rs's given_path).
+ * 1. The app sends. A native send opens only a path the person gave the app
+ *    -- a picker's, a window drop's or a share's -- and of those only the
+ *    share handoff can be made from here, so the file goes in that way: the
+ *    JSON MainActivity writes, put in the app cache directory, which the
+ *    shell polls on every target.
  * 2. The app receives, from a code put in `location.hash`, as a deep link
  *    does. It saves to Downloads/qrdrop without asking; the done screen says
  *    where, and the file is removed afterwards.
@@ -151,6 +154,51 @@ async function toChoose(page) {
 }
 
 /**
+ * Hands the app a file the way the share sheet does: the handoff
+ * MainActivity.kt writes, in the app cache directory, which the shell polls
+ * on every target (share.rs). A native session will open only a path the
+ * person gave the app -- a dialog pick, a drop or a share (sink.rs's
+ * given_path) -- and of those three only a share can be made from a script
+ * here. Handing the page a bare path is the move given_path refuses, and
+ * `refusesAPathItWasNotGiven` checks that it still does.
+ *
+ * @param {string} source
+ * @param {string} name
+ * @param {number} size
+ */
+function shareIn(source, name, size) {
+  const dir = path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'com.stan-ely.qrdrop')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'qrdrop-share.json'), JSON.stringify({ name, path: source, size }))
+}
+
+/**
+ * A script in the page naming a file nobody picked gets nothing: no size,
+ * no send. Before given_path, native_stat answered for any path and
+ * native_send would send it.
+ *
+ * @param {import('playwright').Page} page
+ * @param {string} tmp
+ */
+async function refusesAPathItWasNotGiven(page, tmp) {
+  const secret = path.join(tmp, 'not-given.txt')
+  fs.writeFileSync(secret, 'nobody picked this')
+  const refused = await page.evaluate(async p => {
+    const { invoke } = /** @type {any} */ (window).__TAURI_INTERNALS__
+    const outcomes = []
+    for (const [cmd, args] of [['native_stat', { path: p }], ['sink_open', { name: 'x', mime: null, path: p }]]) {
+      try { await invoke(cmd, args); outcomes.push(cmd + ' answered') } catch (e) { outcomes.push(String(e)) }
+    }
+    return outcomes
+  }, secret)
+  for (const outcome of refused) {
+    if (!/was not given to this app/.test(outcome)) throw new Error('an ungiven path was not refused: ' + outcome)
+  }
+  if (fs.readFileSync(secret, 'utf8') !== 'nobody picked this') throw new Error('sink_open truncated an ungiven path')
+  log('ungiven paths refused')
+}
+
+/**
  * @param {import('playwright').Page} page
  * @param {string} tmp
  */
@@ -161,11 +209,7 @@ async function appSends(page, tmp) {
   const outDir = fs.mkdtempSync(path.join(tmp, 'cli-out-'))
 
   await toChoose(page)
-  const accepted = await page.evaluate(
-    file => /** @type {any} */ (document.querySelector('qr-drop')).sendFile(file),
-    { path: source, name: 'from-app.bin', size: payload.length },
-  )
-  if (!accepted) throw new Error('sendFile declined on the choose screen')
+  shareIn(source, 'from-app.bin', payload.length)
   await page.waitForFunction(
     () => /^qrdrop:/.test(document.querySelector('qr-drop')?.shadowRoot?.querySelector('#manual-code')?.textContent?.trim() ?? ''),
     null, { timeout: TIMEOUT },
@@ -443,19 +487,17 @@ async function appSendsOffline(page, tmp, { native }) {
     else localStorage.removeItem('qrdrop:native-session')
   }, !native)
   await toChoose(page)
-  // A path for the native session; a File built in the page for its own,
-  // which cannot open a path.
-  const accepted = native
-    ? await page.evaluate(
-      file => /** @type {any} */ (document.querySelector('qr-drop')).sendFile(file),
-      { path: source, name: 'offline.bin', size: payload.length },
-    )
-    : await page.evaluate(
+  // A share for the native session (shareIn says why); a File built in the
+  // page for its own, which cannot open a path.
+  if (native) shareIn(source, 'offline.bin', payload.length)
+  else {
+    const accepted = await page.evaluate(
       bytes => /** @type {any} */ (document.querySelector('qr-drop'))
         .sendFile(new File([new Uint8Array(bytes)], 'offline.bin')),
       Array.from(payload),
     )
-  if (!accepted) throw new Error('sendFile declined on the choose screen')
+    if (!accepted) throw new Error('sendFile declined on the choose screen')
+  }
   await page.waitForFunction(
     () => /^qrdrop:/.test(document.querySelector('qr-drop')?.shadowRoot?.querySelector('#manual-code')?.textContent?.trim() ?? ''),
     null, { timeout: TIMEOUT },
@@ -530,6 +572,7 @@ async function main() {
     const errors = []
     page.on('pageerror', e => errors.push(e.message))
 
+    await refusesAPathItWasNotGiven(page, tmp)
     await appSends(page, tmp)
     await appReceives(page, tmp)
     await appDeclines(page, tmp)

@@ -62,7 +62,16 @@ pub const HANDOFF: &str = "qrdrop-share.json";
 pub fn take_shared_file(app: tauri::AppHandle) -> Result<Option<SharedFile>, String> {
     use tauri::Manager;
     let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
-    take_shared_file_in(&dir)
+    let shared = take_shared_file_in(&dir)?;
+    // The person chose this file in another app's share sheet, so it joins
+    // plugin-fs's runtime scope the way a dialog pick or a drop does, and a
+    // native send of it passes sink::given_path. Only this one file: the
+    // shared/ directory holds earlier shares too.
+    if let Some(shared) = &shared {
+        use tauri_plugin_fs::FsExt;
+        app.fs_scope().allow_file(&shared.path).map_err(|e| e.to_string())?;
+    }
+    Ok(shared)
 }
 
 /// The testable half: everything above resolves a directory, this does the

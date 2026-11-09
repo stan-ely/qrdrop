@@ -39,7 +39,7 @@ use qrdrop_session::{
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
-use tauri_plugin_fs::{FilePath, FsExt, OpenOptions};
+use tauri_plugin_fs::{FsExt, OpenOptions};
 use tokio::sync::mpsc;
 
 use crate::sink;
@@ -144,8 +144,11 @@ pub struct NativeFile {
 
 /// Name and size of a path, for the page's send screen before anything is
 /// opened for real. A dialog's pick and a desktop drop are both a path.
+/// Only a path the person gave this app (`sink::given_path`): an answer for
+/// any path would let a page map the disk before it asked to send.
 #[tauri::command]
-pub fn native_stat(path: String) -> Result<NativeFile, String> {
+pub fn native_stat(app: tauri::AppHandle, path: String) -> Result<NativeFile, String> {
+    sink::given_path(&app, &path)?;
     let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
     if !meta.is_file() {
         return Err(format!("{path} is not a file"));
@@ -336,7 +339,8 @@ pub async fn native_send(
     offline: Option<bool>,
     events: Channel<NativeEvent>,
 ) -> Result<Started, String> {
-    let Ok(parsed) = path.parse::<FilePath>();
+    // A picked, dropped or shared file and nothing else (sink::given_path).
+    let parsed = sink::given_path(&app, &path)?;
     let mut opts = OpenOptions::new();
     opts.read(true);
     let file = app.fs().open(parsed, opts).map_err(|e| e.to_string())?;

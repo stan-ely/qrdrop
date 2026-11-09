@@ -109,6 +109,36 @@ pub struct Closed {
     pub location: String,
 }
 
+/// A path the page names, accepted only if the person handed it to this app:
+/// picked in plugin-dialog's `open()` or `save()`, dropped on the window, or
+/// shared in (`share::take_shared_file`). Each of those adds the path to
+/// plugin-fs's runtime scope, and this reads that scope back.
+///
+/// `app.fs().open()` is plugin-fs's Rust API, and the Rust API checks no
+/// scope: that is the caller's job, and every command here that took a path
+/// used to skip it. So `sink_open`, `native_send` and `native_stat` would
+/// open, create, truncate or send any file the user can reach, and the only
+/// thing standing between a script in the page and a write into the Startup
+/// folder, or a send of `~/.ssh/id_ed25519` to a peer of its choosing, was
+/// that no script in the page had been compromised. The page is still the
+/// thing a compromise would control, so the check lives on this side.
+///
+/// A URL that is not a `file:` URL -- a `content://` one -- is refused rather
+/// than checked. Nothing hands this app one any more: Android pick keeps the
+/// JS session, and an Android receive has Rust choose its destination.
+pub fn given_path(app: &tauri::AppHandle, path: &str) -> Result<FilePath, String> {
+    let Ok(parsed) = path.parse::<FilePath>();
+    let allowed = parsed
+        .clone()
+        .into_path()
+        .is_ok_and(|p| app.fs_scope().is_allowed(&p));
+    if allowed {
+        Ok(parsed)
+    } else {
+        Err(format!("{path} was not given to this app"))
+    }
+}
+
 /// Creates the destination for one received file and holds it open. The
 /// received bytes never pass through this call -- see `sink_write`.
 ///
@@ -132,10 +162,8 @@ pub async fn sink_open(
 ) -> Result<Opened, String> {
     let (open, name, location) = match path {
         Some(path) => {
-            // Infallible: a string that does not parse as a URL -- or parses
-            // as one with a one-letter scheme, which is a Windows drive -- is
-            // a path.
-            let Ok(path) = path.parse::<FilePath>();
+            // Only the file the save dialog just returned (see given_path).
+            let path = given_path(&app, &path)?;
             // `truncate` is what makes overwriting a longer file the person
             // chose correct: on a content URI it becomes `"wt"`, where a bare
             // `"w"` may leave the old tail in place.
