@@ -5,6 +5,80 @@ is the finer-grained record.
 
 ## Unreleased
 
+**Security: someone who had seen the code could make the four symbols match.** The four
+symbols both devices show are what proves nobody is sitting between them, and that
+proof rested on an attacker getting one try at them. They got far more. Each device
+sent its key as soon as the other one appeared, so someone who had seen or photographed
+the code could join, collect a key, and then try keys of their own, millions a second,
+until the symbols on both screens agreed. The check then passed with them in the middle,
+able to read the file. Each device now first sends a commitment to its key, and sends
+the key itself only to the device that committed first. A key that does not match its
+commitment ends the attempt before any symbols are shown. An attacker therefore has to
+fix their key before seeing anyone else's, and is back to one guess in sixteen million.
+Codes from `send --offline` now carry their address in a new format for the same reason.
+
+Both devices need this release for the protection. With an older version on the other
+end, pairing over the internet still works and is as strong as it was before, no
+stronger. Offline pairing between this release and 0.7.0 does not work: each ignores
+the other's address and pairs over the internet instead, which needs a network. **If
+you self-host the browser bundle, redeploy.**
+
+**Security: a device on the same Wi-Fi could block the direct connection.** Before
+anyone has paired, the listener used for the local-network fast path and for offline
+pairing is open to the whole network. It accepted at most 32 connections still proving
+the code and turned the 33rd away, so anyone on the Wi-Fi could hold all 32 with
+silent connections and keep the real device out. That made offline pairing fail
+outright. A full listener now drops its oldest connection for the newcomer, and one
+address can hold at most eight. The JavaScript command line also stopped reading from
+a connection it had already closed, which a stranger could keep feeding until it held
+up to 64 MB per connection.
+
+**Security: a paired device could send a file with no size, or change the offer just
+before Accept.** The website and the JavaScript command line accepted an offer without
+checking its fields. One with no size skipped the 64 MB limit for relayed transfers
+and the size check while receiving, so a file could be written without limit. A second
+offer sent while the first was on screen replaced it, so Accept could answer one the
+person had not read. A malformed offer now ends the transfer, and a second offer is
+refused, as the native command line always did.
+
+**Security: names from the other device can no longer disguise themselves.** Both
+command lines printed the file's name, and any error the other device sent, exactly as
+it arrived. Terminal control sequences in a name could rewrite the Accept prompt, hide
+the size, or on some terminals write to the clipboard. On the website a right-to-left
+override (U+202E) between `invoice` and `fdp.exe` made the name read as
+`invoiceexe.pdf`, on the offer and in the saved file's name. Control and invisible
+formatting characters are now shown as visible escapes wherever a name is displayed,
+and are removed from the name a file is saved under.
+
+**Security: the command line no longer takes a line typed early as the answer to the
+code check.** While "Waiting for the other device" was on screen, anything typed was
+queued, and the first line answered the four-symbol question as soon as it appeared: a
+`y` typed out of habit confirmed symbols nobody had seen. At a terminal, lines typed
+before the question are now discarded. Piped input is still read in order, so scripts
+that answer ahead keep working.
+
+**Security: the JavaScript command line no longer writes through a planted link.** It
+picked a free name in `--out` and then opened it, following symlinks. Someone with
+write access to that folder could leave a link under the name a sender would use, and
+the received bytes went wherever it pointed. A file is now created only if nothing,
+link or file, has that name. The native command line already did this.
+
+**Security: a code opened during a transfer no longer stays in the address bar.** A
+second qrdrop link opened while a transfer was running was ignored, but its code stayed
+in the URL, and the page joined it on the next load without anyone asking. It is now
+cleared at once, with a note to finish the current transfer first.
+
+**The native command line does less work for strangers watching the relays.** Anyone
+reading a signalling relay could post fake arrivals on a pairing's topic, without the
+code, and the native command line built and kept a connection offer for every one, with
+no limit. It now keeps at most eight unanswered offers and drops the oldest for a
+newcomer. An offer the real device has answered is never dropped.
+
+**How releases are built.** The npm packages are now published from a step that runs
+only npm itself, on files packed by an earlier step. Before, the publish step also
+installed and ran this project's dependencies while holding the credential that
+publishes with provenance. The third-party build actions are pinned to exact commits.
+
 **Pair with no internet.** `qrdrop send --offline` puts this machine's address on the
 local network into the code. A device on the same Wi-Fi that reads it, with the
 qrdrop app or command line, connects straight to it and pairs with no internet at all:

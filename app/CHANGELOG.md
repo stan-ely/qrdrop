@@ -13,6 +13,74 @@ generated from commit subjects afterwards.
 
 ## Unreleased
 
+**Security: someone who had seen the code could make the four symbols match.** The four
+symbols both devices show are what proves nobody is sitting between them, and that
+proof rested on an attacker getting one try at them. They got far more. Each device
+sent its key as soon as the other one appeared, so someone who had seen or photographed
+the code could join, collect a key, and then try keys of their own, millions a second,
+until the symbols on both screens agreed. The check then passed with them in the middle,
+able to read the file. Each device now first sends a commitment to its key, and sends
+the key itself only to the device that committed first. A key that does not match its
+commitment ends the attempt before any symbols are shown. An attacker therefore has to
+fix their key before seeing anyone else's, and is back to one guess in sixteen million.
+Codes made with **Pair without internet** on now carry their address in a new format
+for the same reason.
+
+Both devices need this version for the protection: the app 1.5.0 or later, the command
+line 0.8.0 or later, or the website once it is updated. With an older version on the
+other end, pairing over the internet still works and is as strong as it was before, no
+stronger. Pairing without internet between this version and 1.4.0 does not work: each
+ignores the other's address and pairs over the internet instead, which needs a network.
+
+**Security: a device on the same Wi-Fi could block pairing without internet.** Before
+anyone has paired, the app's listener for pairing without internet, and the one for the
+faster local connection, is open to the whole network. It accepted at most 32
+connections still proving the code and turned the 33rd away, so anyone on the Wi-Fi
+could hold all 32 with silent connections and keep the real device out. A full listener
+now drops its oldest connection for the newcomer, and one address can hold at most
+eight.
+
+**Security: the app opens and sends only files you gave it.** On a computer, the parts
+of the app that save, send and look up a file took a path from the page and used it
+as given. Something able to run script in the app's page could therefore overwrite any
+file you can write, or send any file you can read. A path is now used only if it came
+from a file you picked, dropped on the window, or shared into the app.
+
+**Security: a received file always lands in the qrdrop folder on Windows.** On Windows,
+a file received through the native session (not the default there) with a name like
+`C:evil.dll` was saved relative to the drive's current folder, not in
+Downloads\qrdrop. A name that pointed at a hidden part of a file, or at a device such
+as `CON`, got through too. Every received name now goes through the same cleaning the
+other paths use, so that file arrives as `C_evil.dll` in the qrdrop folder.
+
+**Security: a paired device could send a file with no size, or change the offer just
+before Accept.** The app accepted an offer without checking its fields. One with no
+size skipped the 64 MB limit for relayed transfers and the size check while receiving,
+so a file could be written without limit. A second offer sent while the first was on
+screen replaced it, so Accept could answer one you had not read. A malformed offer now
+ends the transfer, and a second offer is refused.
+
+**Security: names from the other device can no longer disguise themselves.** A
+right-to-left override (U+202E) between `invoice` and `fdp.exe` made a name read as
+`invoiceexe.pdf`, on the offer, the done screen, in History and in the saved file's
+name. Control and invisible formatting characters are now shown as visible escapes
+wherever a name is displayed, and are removed from the name a file is saved under.
+
+**Security: a qrdrop link opened during a transfer is no longer kept for later.** A
+link that arrived while a transfer was running was ignored, but its code was kept, and
+the app could join it later without anyone asking. It is now dropped at once, with a
+note to finish the current transfer first.
+
+**Less work for strangers watching the relays.** Anyone reading a signalling relay could
+post fake arrivals on a pairing's topic, without the code, and the native session (the
+default on Linux) built and kept a connection offer for every one, with no limit. It now
+keeps at most eight unanswered offers and drops the oldest for a newcomer.
+
+**How the Android app is signed.** The release APKs and the Play bundle are now signed
+in a separate step that runs none of the build's tools or dependencies, so the signing
+key is never on the machine while third-party build code runs. The certificate is the
+same one as before, so updates install over earlier versions as usual.
+
 **Open what you received.** The done screen now has **Open**, which opens the file in
 the app your device uses for that kind of file. On a computer, **Show in folder**
 beside where it was saved points your file manager straight at it. History's rows offer
