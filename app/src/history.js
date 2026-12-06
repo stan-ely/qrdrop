@@ -11,7 +11,11 @@ import { invoke } from '@tauri-apps/api/core'
 
 /**
  * @typedef {import('../../src/web/events.js').TransferRecord} Entry
- * @typedef {{ enabled: boolean, entries: Entry[] }} Store
+ * @typedef {Entry & { saved?: SavedFile | null }} Listed An entry as
+ *   history_list returns it: with what its row may offer, when the file it
+ *   names was received here and History still knows where (received.rs).
+ *   Never the path itself.
+ * @typedef {{ enabled: boolean, entries: Listed[] }} Store
  */
 
 /** @returns {Promise<Store>} */

@@ -42,6 +42,7 @@ use tauri::ipc::Channel;
 use tauri_plugin_fs::{FsExt, OpenOptions};
 use tokio::sync::mpsc;
 
+use crate::received::SavedFile;
 use crate::sink;
 
 /// Progress is reported at most this often, plus the last: one event per
@@ -75,8 +76,16 @@ pub enum NativeEvent {
     Quic,
     Sent { digest: String },
     /// `text` is the message after `acceptText`, whose digest has checked out
-    /// by now, and `location` is then empty because nothing was saved.
-    Received { name: String, size: u64, digest: String, location: String, text: Option<String> },
+    /// by now, and `location` is then empty because nothing was saved. `file`
+    /// is the handle Open and Show in folder take (received.rs), None for text.
+    Received {
+        name: String,
+        size: u64,
+        digest: String,
+        location: String,
+        text: Option<String>,
+        file: Option<SavedFile>,
+    },
     Declined,
     /// The transfer is over, for the reason given.
     Error { message: String },
@@ -213,6 +222,10 @@ impl Source for TextSource {
 /// `drive`.
 type Message = Arc<Mutex<Option<Vec<u8>>>>;
 
+/// Where a closed [`NativeSink`] leaves the handle received.rs gave its file,
+/// for the `received` event to carry: `Sink::close` returns only a location.
+type SavedSlot = Arc<Mutex<Option<SavedFile>>>;
+
 /// text.js's createTextSink on this side: the bytes stay in memory and nothing
 /// is opened on disk. The session closes a sink only after the digest matched,
 /// and `close` is the only thing that fills the slot `drive` reads, so a
@@ -258,6 +271,7 @@ struct NativeSink {
     open: Option<sink::Open>,
     name: String,
     location: Option<String>,
+    saved: SavedSlot,
 }
 
 impl Sink for NativeSink {
@@ -273,11 +287,12 @@ impl Sink for NativeSink {
         let open = self.open.take().expect("closed once");
         let closed = tauri::async_runtime::block_on(sink::finish(&self.app, open))
             .map_err(io::Error::other)?;
-        Ok(match closed {
-            // A MediaStore download is named for good only when published.
-            Some(c) => c.location,
-            None => self.location.take().unwrap_or_else(|| self.name.clone()),
-        })
+        *self.saved.lock().unwrap() = closed.file;
+        // A MediaStore download is named for good only when published.
+        Ok(closed
+            .location
+            .or_else(|| self.location.take())
+            .unwrap_or_else(|| self.name.clone()))
     }
 
     fn abort(mut self: Box<Self>) {
@@ -540,6 +555,7 @@ async fn drive(
     };
     let mut offered: Option<Manifest> = None;
     let mut message: Option<Message> = None;
+    let saved_file: SavedSlot = SavedSlot::default();
     let mut reported: Option<Instant> = None;
     let mut progress = |moved: u64, total: u64| {
         let now = Instant::now();
@@ -582,7 +598,8 @@ async fn drive(
                     let name = saved.map_or(name, str::to_owned);
                     let text = message.take().and_then(|m| m.lock().unwrap().take());
                     let text = text.as_deref().map(decode_text);
-                    emit(NativeEvent::Received { name, size, digest, location, text });
+                    let file = saved_file.lock().unwrap().take();
+                    emit(NativeEvent::Received { name, size, digest, location, text, file });
                     break;
                 }
                 Some(SessionEvent::Declined) => {
@@ -608,6 +625,7 @@ async fn drive(
                                 open: Some(open),
                                 name,
                                 location,
+                                saved: saved_file.clone(),
                             }));
                             emit(NativeEvent::Accepted);
                         }
@@ -690,9 +708,11 @@ mod tests {
                 digest: "d".into(),
                 location: String::new(),
                 text: Some("hi".into()),
+                file: None,
             }),
             serde_json::json!({
                 "t": "received", "name": "n", "size": 1, "digest": "d", "location": "", "text": "hi",
+                "file": null,
             }),
         );
 

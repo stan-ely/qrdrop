@@ -30,6 +30,7 @@ import { openUrl } from '@tauri-apps/plugin-opener'
 import { defineQRDrop, registerPlatform } from '../../src/web/index.js'
 import {
   createTauriSink, canStreamToDisk, prepareReceive, changeSaveLocation, saveLocation, saveMode,
+  openReceived, revealReceived,
 } from './tauri-sink.js'
 import { secretFromDeepLink } from './deep-link.js'
 import { createTauriLan } from './lan.js'
@@ -51,6 +52,14 @@ const mode = await saveMode().catch(error => {
   return null
 })
 if (mode === 'android') registerPlatform({ changeSaveLocation })
+
+// Open a received file, on the two targets whose sink chooses where it goes and
+// so knows; Show in folder on desktop only, where there is a file manager to
+// point at it. iOS's save() was the person's own choice of place.
+const opens = mode === 'fixed' || mode === 'android'
+const reveals = mode === 'fixed'
+if (opens) registerPlatform({ openReceived })
+if (reveals) registerPlatform({ revealReceived })
 
 // The native session (native.js), when this app runs one. Awaited before
 // defineQRDrop, unlike the fast path below, because the choose screen reads
@@ -86,6 +95,8 @@ const shell = createShell({
   barRoot: /** @type {HTMLElement} */ (document.getElementById('app-bar')),
   pageRoot: /** @type {HTMLElement} */ (document.getElementById('app-page')),
   changeFolder: mode === 'android' ? changeSaveLocation : undefined,
+  openFile: opens ? openReceived : undefined,
+  revealFile: reveals ? revealReceived : undefined,
   openLink: url => openUrl(url).catch(error => console.warn('qrdrop: could not open a link', String(error))),
   history,
   offline: { get: offlinePairing, set: setOfflinePairing },

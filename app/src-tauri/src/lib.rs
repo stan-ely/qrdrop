@@ -1,6 +1,7 @@
 mod history;
 mod lan;
 mod native;
+mod received;
 mod share;
 mod sink;
 mod storage;
@@ -60,11 +61,14 @@ pub fn run() {
         // About's Source and Feedback links, and the two docs links. A webview
         // has nowhere to open target="_blank": Android navigates the app itself
         // to the page. Scoped to this repository in capabilities/default.json.
+        // received.rs opens and reveals received files through its Rust API,
+        // which that scope does not govern and which takes no path from the page.
         .plugin(tauri_plugin_opener::init())
         .manage(sink::SinkState::default())
         .manage(lan::LanState::default())
         .manage(lan::OfflineState::default())
         .manage(native::NativeState::default())
+        .manage(received::ReceivedFiles::default())
         .invoke_handler(tauri::generate_handler![
             sink::sink_open,
             sink::sink_write,
@@ -85,6 +89,10 @@ pub fn run() {
             storage::save_prepare,
             storage::save_change_folder,
             storage::save_location,
+            // Open and Show in folder for a received file, by an id the sink
+            // issued and never by a path the page names. See src/received.rs.
+            received::received_open,
+            received::received_reveal,
             // The Android share sheet's pickup end. Registered on every
             // target, not gated on #[cfg(target_os = "android")]: it is
             // std::fs on the app's own cache directory, it returns Ok(None)

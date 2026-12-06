@@ -63,7 +63,8 @@ of it.
 The desktop and Android apps keep a list of your past transfers on your device,
 so you can find what you sent and received. Each entry holds the file's name, its
 size, whether it was sent or received, when, how it travelled (for example over
-the local network), how it ended, and where a received file was saved.
+the local network), how it ended, and where a received file was saved, down to the file itself, so
+that the entry can open it again.
 
 - It is stored only on your device, in the app's own data, and is never sent
   anywhere. On Android it is excluded from the system's backup and from

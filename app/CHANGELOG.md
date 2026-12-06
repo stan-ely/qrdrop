@@ -13,6 +13,15 @@ generated from commit subjects afterwards.
 
 ## Unreleased
 
+**Open what you received.** The done screen now has **Open**, which opens the file in
+the app your device uses for that kind of file. On a computer, **Show in folder**
+beside where it was saved points your file manager straight at it. History's rows offer
+the same two, for as long as the file stays where qrdrop saved it. Files that could run
+as programs (`.exe`, `.bat`, `.msi`, `.sh`, `.app` and the like) are never opened
+straight from qrdrop; use Show in folder and open them yourself if you trust them. On
+Windows, received files are now marked as downloaded from the internet, as a browser
+marks them, so Windows warns before running one.
+
 **Pair with no internet.** Settings has a new switch, **Pair without internet**. With it
 on, the code you show carries this device's address on the local network, and a device
 on the same Wi-Fi with the qrdrop app or command line pairs with you directly, with no

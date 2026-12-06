@@ -392,6 +392,13 @@ pub mod android {
         call::<Finished>(app, "finishDownload", UriArgs { uri }).await.map(|f| f.name)
     }
 
+    /// Opens a received entry in the app that handles its type, through an
+    /// `ACTION_VIEW` intent (received.rs). Rejects when the entry is gone or
+    /// nothing on the phone opens it.
+    pub async fn open_file(app: &tauri::AppHandle, uri: &str) -> Result<(), String> {
+        call::<serde_json::Value>(app, "openFile", UriArgs { uri }).await.map(|_| ())
+    }
+
     /// Deletes either kind of entry; best effort on the Kotlin side.
     pub async fn delete(app: &tauri::AppHandle, uri: &str) -> Result<(), String> {
         call::<serde_json::Value>(app, "deleteFile", UriArgs { uri }).await.map(|_| ())

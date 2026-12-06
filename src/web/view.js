@@ -19,7 +19,8 @@
  * the raw text typed or pasted), 'verify:confirm', 'offer:accept',
  * 'offer:decline', 'cancel', 'restart', 'copy' (payload: 'code' | 'digest' | 'text'),
  * 'beam:pick', 'beam:scan', 'beam:fps' (payload: the chosen number),
- * 'save:change-folder' (the app's done screen, after a receive),
+ * 'save:change-folder', 'file:open' and 'file:reveal' (the app's done screen,
+ * after a receive),
  * 'text:compose' (opens the compose sheet), 'text:send' (payload: what is in
  * its box) and 'text:save' (the done screen, after receiving text). The
  * beam intents are the no-network path's equivalents of 'send:pick' /
@@ -141,6 +142,9 @@ import { TEXT_NAME } from './text.js'
  *   `Downloads/qrdrop/report (1).pdf` -- known only when the sink chose the
  *   place itself (the app). A browser's picker was the person's own choice,
  *   and repeating it back would be noise.
+ * @property {SavedFile | null} savedFile the app's handle on the file it just
+ *   saved, for the done screen's Open and Show in folder; null on the website,
+ *   whose downloads are the browser's, and for anything not saved to a file.
  * @property {boolean} canChangeFolder whether the done screen offers "Change
  *   folder": set after a receive on a platform with a folder to change.
  * @property {boolean} canSendText whether the choose screen offers "Send text":
@@ -1471,6 +1475,24 @@ function done(state, dispatch) {
   // arbitrary, and rendered the one way this file renders anything: as a text
   // node through h(), so it can contain any markup at all and do nothing.
   const text = state.outcome === 'received' ? state.text : null
+  // A saved file's handle exists only in the app, whose sink chose the place;
+  // the flags on it are the app's Rust saying what this file and this platform
+  // allow, so the view adds no rule of its own.
+  const saved = text === null && state.outcome === 'received' ? state.savedFile : null
+  const open = Boolean(saved?.openable)
+  // The app saves without asking, so the outcome sentence is the only place
+  // the person learns where their file went. The full relative location
+  // rather than the folder alone, because a second copy of a name is saved as
+  // `name (1).ext` and the filename under it shows the name the sender used.
+  //
+  // Show in folder (desktop) and Change folder (Android) are both answers to
+  // "where is it?", so they are words in that sentence rather than buttons.
+  // MEASURED by check-layout.mjs: as a third button in the bar the bar wrapped
+  // onto a second row on a landscape phone, and as a .btn.small beside the line
+  // it took a row of its own on a short one; both scrolled the copy by 22 to
+  // 62px.
+  const located = text === null && state.outcome === 'received' && Boolean(state.saveLocation)
+  const reveal = Boolean(saved?.revealable)
 
   return {
     // The outcome banner is this screen's visual block, so it takes the left
@@ -1517,17 +1539,18 @@ function done(state, dispatch) {
         h('p', { class: 'note' }, outcomeMessage(state)),
         h('button', { class: 'btn small', type: 'button', onclick: () => dispatch('text:save') }, 'Save as file'),
       ])
-      : h('p', { class: 'outcome-message' }, outcomeMessage(state)),
+      // Where the app saved it is the precise form of "The file was saved to
+      // your device", so it takes that sentence's place rather than adding a
+      // line under it: on a short phone the extra line scrolled the copy.
+      : located
+        ? h('p', { class: 'outcome-message', id: 'done-location' }, [
+          `Saved to ${state.saveLocation}`,
+          ...locationActions(state, reveal, dispatch),
+        ])
+        : h('p', { class: 'outcome-message' }, outcomeMessage(state)),
     h('div', { class: 'stack' }, [
       state.file && SUCCESS_OUTCOMES.has(state.outcome ?? '') && !(state.isText && state.file.name === TEXT_NAME)
         ? h('p', { class: 'filename' }, printable(state.file.name))
-        : null,
-      // The app saves without asking, so this is the only place the person
-      // learns where their file went. The full relative location rather than
-      // the folder alone, because a second copy of a name is saved as
-      // `name (1).ext` and the line above shows the name the sender used.
-      state.saveLocation && state.outcome === 'received'
-        ? h('p', { class: 'note', id: 'done-location' }, `Saved to ${state.saveLocation}`)
         : null,
     ]),
     // The route and the digest are both facts about a transfer already over,
@@ -1558,16 +1581,41 @@ function done(state, dispatch) {
         ? h('button', { id: 'btn-copy-text', class: 'btn primary', type: 'button', onclick: () => dispatch('copy', 'text') },
           copyLabel(state, 'text'))
         : null,
-      h('button', { class: text !== null ? 'btn ghost' : 'btn primary', type: 'button', onclick: () => dispatch('restart') }, restartLabel(state)),
-      // Here and nowhere else: after a receive, with the location just above
-      // it, is when someone can tell whether that was the right place. Never on
-      // the offer screen -- Accept and Decline are the decision there, and a
-      // third control beside them is one more thing to misread.
-      state.canChangeFolder && state.outcome === 'received'
-        ? h('button', { class: 'btn', type: 'button', onclick: () => dispatch('save:change-folder') }, 'Change folder')
+      // Opening the file is why someone received it, so it takes the primary
+      // the way Copy does for a message. Never for a type that would run
+      // (received.rs decides, and refuses it too): Show in folder is left.
+      open
+        ? h('button', { id: 'btn-open', class: 'btn primary', type: 'button', onclick: () => dispatch('file:open') }, 'Open')
         : null,
+      h('button', { class: text !== null || open ? 'btn ghost' : 'btn primary', type: 'button', onclick: () => dispatch('restart') }, restartLabel(state)),
     ],
   }
+}
+
+/**
+ * The actions that belong to the "Saved to" sentence, as words in it.
+ *
+ * Change folder is here and nowhere else on the component: after a receive,
+ * with the location in the same sentence, is when someone can tell whether
+ * that was the right place. Never on the offer screen -- Accept and Decline
+ * are the decision there, and a third control beside them is one more thing
+ * to misread.
+ *
+ * @param {State} state
+ * @param {boolean} reveal
+ * @param {Dispatch} dispatch
+ * @returns {(import('./vdom.js').VNode | string)[]}
+ */
+function locationActions(state, reveal, dispatch) {
+  const actions = [
+    reveal
+      ? h('button', { id: 'btn-reveal', class: 'inline-action', type: 'button', onclick: () => dispatch('file:reveal') }, 'Show in folder')
+      : null,
+    state.canChangeFolder
+      ? h('button', { id: 'btn-change-folder', class: 'inline-action', type: 'button', onclick: () => dispatch('save:change-folder') }, 'Change folder')
+      : null,
+  ].filter(a => a !== null)
+  return actions.flatMap(a => [' · ', a])
 }
 
 /**

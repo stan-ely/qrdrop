@@ -1,6 +1,7 @@
 package com.stan_ely.qrdrop
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.ContentValues
 import android.net.Uri
@@ -256,6 +257,44 @@ class StoragePlugin(private val activity: Activity) : Plugin(activity) {
       Log.w(TAG, "deleteDocument failed", e)
     }
     invoke.resolve(JSObject())
+  }
+
+  /**
+   * Opens a received file in whatever app handles its type: the done screen's
+   * and History's Open (src-tauri/src/received.rs). The URI is one this class
+   * created, a MediaStore download or a document in the granted folder; Rust
+   * resolved it from an id, and the page never named it.
+   *
+   * The type comes from the provider first, which knows what it stored, and
+   * from the name's extension after that. FLAG_GRANT_READ_URI_PERMISSION is
+   * what lets the other app read a document it was never granted; a
+   * MediaStore download is readable to it already, and the flag costs nothing
+   * there. An entry that no longer resolves is said to be gone rather than
+   * handed to a viewer that would show an empty page.
+   */
+  @Command
+  fun openFile(invoke: Invoke) {
+    val args = invoke.parseArgs(DeleteFileArgs::class.java)
+    val uri = Uri.parse(args.uri)
+    val name = if (DocumentsContract.isDocumentUri(activity, uri)) displayName(uri) else mediaName(uri)
+    if (name == null) {
+      invoke.reject("That file is no longer where qrdrop saved it.")
+      return
+    }
+    val type = try { activity.contentResolver.getType(uri) } catch (e: Exception) { null }
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+      setDataAndType(uri, type ?: mimeFor(name, null))
+      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    try {
+      activity.startActivity(intent)
+      invoke.resolve(JSObject())
+    } catch (e: ActivityNotFoundException) {
+      invoke.reject("No app on this phone opens this kind of file.")
+    } catch (e: Exception) {
+      Log.w(TAG, "opening a received file failed", e)
+      invoke.reject(e.message ?: "The file could not be opened.")
+    }
   }
 
   /**

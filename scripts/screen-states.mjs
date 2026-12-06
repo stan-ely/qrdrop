@@ -258,16 +258,29 @@ export const FIXTURES = [
     },
   },
   {
-    // The app's receive: saved without a dialog, so the done screen carries
-    // the one line saying where, and Android's "Change folder" beside the
-    // restart button. The second button is what makes this its own picture:
-    // it is the only done screen whose action bar holds two.
+    // The app's receive on Android: saved without a dialog, so the done
+    // screen carries the one line saying where, and the bar holds Open, the
+    // restart and "Change folder" -- the only done screen with three, and
+    // the one to watch for a wrapped bar on a landscape phone.
     name: 'done-app',
     screen: 'done',
     state: {
       screen: 'done', role: 'receiver', outcome: 'received',
       file: PDF, path: 'local', digest: DIGEST,
       saveLocation: `Download/qrdrop/${PDF.name}`, canChangeFolder: true,
+      savedFile: { id: 'fixture', openable: true, revealable: false },
+    },
+  },
+  {
+    // The desktop app's receive: Show in folder shares the location's line,
+    // which is what keeps the bar to Open and the restart.
+    name: 'done-app-desktop',
+    screen: 'done',
+    state: {
+      screen: 'done', role: 'receiver', outcome: 'received',
+      file: PDF, path: 'local', digest: DIGEST,
+      saveLocation: `Downloads/qrdrop/${PDF.name}`,
+      savedFile: { id: 'fixture', openable: true, revealable: true },
     },
   },
   {
@@ -443,12 +456,14 @@ const HISTORY_ENTRIES = [
     name: 'Quarterly-planning-offsite-recording-day-two-afternoon-session-with-every-breakout-room-merged-final-FINAL-v3 (exported from the meeting tool).mp4',
     location: 'Downloads/qrdrop/Quarterly-planning-offsite-recording-day-two-afternoon-session-with-every-breakout-room-merged-final-FINAL-v3 (exported from the meeting tool).mp4',
     date: '2026-11-03T09:41:00.000Z',
+    file: 'fixture-a', saved: { id: 'fixture-a', openable: true, revealable: true },
   },
   { kind: 'file', direction: 'sent', size: 2_411_724, route: 'lan', outcome: 'sent', name: 'boarding-pass.pdf', location: null, date: '2026-11-02T18:05:00.000Z' },
   { kind: 'text', direction: 'received', size: 64, route: 'direct', outcome: 'received', name: null, location: null, date: '2026-11-02T12:30:00.000Z' },
   { kind: 'file', direction: 'sent', size: 104_857_600, route: 'relay', outcome: 'declined', name: 'holiday.zip', location: null, date: '2026-11-01T20:12:00.000Z' },
   { kind: 'file', direction: 'sent', size: 9_120, route: null, outcome: 'mismatch', name: 'keys.txt', location: null, date: '2026-10-31T08:00:00.000Z' },
-  { kind: 'file', direction: 'received', size: 1_048_576, route: 'beam', outcome: 'received', name: 'config.tar.gz', location: 'Download/qrdrop/config.tar.gz', date: '2026-10-30T16:45:00.000Z' },
+  { kind: 'file', direction: 'received', size: 1_048_576, route: 'beam', outcome: 'received', name: 'config.tar.gz', location: 'Download/qrdrop/config.tar.gz', date: '2026-10-30T16:45:00.000Z', file: 'fixture-b', saved: { id: 'fixture-b', openable: true, revealable: true } },
+  { kind: 'file', direction: 'received', size: 5_242_880, route: 'lan', outcome: 'received', name: 'setup.exe', location: 'Downloads/qrdrop/setup.exe', date: '2026-10-30T09:10:00.000Z', file: 'fixture-c', saved: { id: 'fixture-c', openable: false, revealable: true } },
   { kind: 'file', direction: 'received', size: 52_428_800, route: 'direct', outcome: 'failed', name: 'photos.zip', location: null, date: '2026-10-29T11:20:00.000Z' },
 ]
 
@@ -481,7 +496,20 @@ export const APP_FIXTURES = [
     // Every shape an entry takes, and a filename long enough that nothing
     // about its length can be assumed: a peer chose it.
     name: 'app-history-entries',
-    shell: { page: 'history', history: { enabled: true, error: null, entries: HISTORY_ENTRIES } },
+    shell: {
+      page: 'history', files: { open: true, reveal: true },
+      history: { enabled: true, error: null, entries: HISTORY_ENTRIES },
+    },
+  },
+  {
+    // A row's Open that found the file gone: the note above a list that is
+    // still all there.
+    name: 'app-history-file-error',
+    shell: {
+      page: 'history', files: { open: true, reveal: false },
+      fileError: 'That file is no longer where qrdrop saved it.',
+      history: { enabled: true, error: null, entries: HISTORY_ENTRIES.slice(0, 3) },
+    },
   },
   {
     name: 'app-history-off',

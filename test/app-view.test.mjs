@@ -26,6 +26,8 @@ const shellState = overrides => /** @type {any} */ ({
   how: { title: 'How it works', node: null },
   protect: { title: 'What this does and does not protect', node: null },
   history: { enabled: true, entries: [], error: null },
+  files: { open: true, reveal: true },
+  fileError: null,
   confirm: null,
   offline: { on: false, available: true, prompts: false },
   ...overrides,
@@ -143,19 +145,20 @@ const SECRETS = {
 }
 const LEAK = /SECRETCODE|DIGESTVALUE|SASWORD|hunter2|DRAFTTEXT/
 
-const FIELDS = ['kind', 'name', 'size', 'direction', 'route', 'outcome', 'location', 'date']
+const FIELDS = ['kind', 'name', 'size', 'direction', 'route', 'outcome', 'location', 'date', 'file']
 
 test('the transfer record is the plan\'s fields and nothing else', () => {
   const state = /** @type {any} */ ({
     screen: 'done', role: 'receiver', outcome: 'received', mode: 'p2p',
     file: { name: 'report.pdf', size: 42 }, path: 'local', lan: false, quic: false,
     saveLocation: 'Downloads/qrdrop/report.pdf', isText: false,
+    savedFile: { id: 'abc123', openable: true, revealable: true },
     ...SECRETS,
   })
   const record = transferRecord(state, { now: new Date('2026-11-02T10:00:00Z') })
   assert.deepEqual(record, {
     kind: 'file', name: 'report.pdf', size: 42, direction: 'received', route: 'local', outcome: 'received',
-    location: 'Downloads/qrdrop/report.pdf', date: '2026-11-02T10:00:00.000Z',
+    location: 'Downloads/qrdrop/report.pdf', date: '2026-11-02T10:00:00.000Z', file: 'abc123',
   })
   assert.doesNotMatch(JSON.stringify(record), LEAK)
 })
@@ -188,10 +191,11 @@ test('a message is recorded as a message, without a name or a place', () => {
     screen: 'done', role: 'receiver', outcome: 'received', mode: 'p2p', path: 'local',
     file: { name: 'message.txt', size: 22 }, isText: true, saveLocation: 'somewhere', ...SECRETS,
   })
-  const record = transferRecord(state)
+  const record = transferRecord({ ...state, savedFile: { id: 'abc', openable: true, revealable: true } })
   assert.equal(record.kind, 'text')
   assert.equal(record.name, null)
   assert.equal(record.location, null)
+  assert.equal(record.file, null)
   assert.equal(record.size, 22)
 })
 
@@ -238,6 +242,51 @@ test('history.rs takes exactly the record\'s fields', () => {
   const fields = [...body.matchAll(/pub (\w+):/g)].map(m => m[1])
   assert.deepEqual(fields, FIELDS)
   assert.match(rust, /#\[serde\(deny_unknown_fields\)\]\s*pub struct Entry/)
+})
+
+/** @param {any} tree */
+const buttons = tree => walk(tree).filter(n => n.tag === 'button')
+
+test('a History row offers Open and Show in folder by the id, and only what it may', () => {
+  const saved = { id: 'abc', openable: true, revealable: true }
+  const seen = /** @type {any[]} */ ([])
+  const tree = page(shellState({ page: 'history', history: { enabled: true, error: null, entries: [
+    entry({ saved }),
+    entry({ name: 'setup.exe', saved: { id: 'exe', openable: false, revealable: true } }),
+    entry({ name: 'gone.pdf' }),
+    entry({ name: 'out.pdf', direction: 'sent', outcome: 'sent', location: null, saved }),
+  ] } }), (intent, payload) => seen.push([intent, payload]))
+  const labels = buttons(tree).map(b => b.props['aria-label'])
+  assert.deepEqual(labels, [
+    'Open report.pdf', 'Show report.pdf in its folder', 'Show setup.exe in its folder',
+  ])
+  for (const b of buttons(tree)) b.props.onclick()
+  assert.deepEqual(seen, [['history:open', 'abc'], ['history:reveal', 'abc'], ['history:reveal', 'exe']])
+  // The page holds an id, and that is all it can hand back.
+  assert.doesNotMatch(JSON.stringify(seen), /Downloads/)
+})
+
+test('a History row offers only what this platform can do', () => {
+  const saved = { id: 'abc', openable: true, revealable: false }
+  const android = page(shellState({
+    page: 'history', files: { open: true, reveal: false },
+    history: { enabled: true, error: null, entries: [entry({ saved })] },
+  }), () => {})
+  assert.deepEqual(buttons(android).map(b => text(b)), ['Open'])
+  const none = page(shellState({
+    page: 'history', files: { open: false, reveal: false },
+    history: { enabled: true, error: null, entries: [entry({ saved })] },
+  }), () => {})
+  assert.deepEqual(buttons(none), [])
+})
+
+test('a failed Open from History is said above a list that is still there', () => {
+  const tree = page(shellState({
+    page: 'history', fileError: 'That file is no longer where qrdrop saved it.',
+    history: { enabled: true, error: null, entries: [entry()] },
+  }), () => {})
+  assert.match(text(tree), /no longer where qrdrop saved it/)
+  assert.match(text(tree), /report\.pdf/)
 })
 
 test('History lists what the store holds, in its order, with an empty state', () => {

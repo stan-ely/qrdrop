@@ -171,12 +171,13 @@ export async function createTauriSink(manifest) {
       // a second report.pdf becomes report (1).pdf here and not at open (see
       // finishDownload in StoragePlugin.kt). receiver.js and the beam path
       // both read the name and location after close() for this reason.
-      /** @type {{ name: string, location: string } | null} */
+      /** @type {{ name: string | null, location: string | null, file: SavedFile | null } | null} */
       const final = await invoke('sink_close')
-      if (final) {
-        sink.name = final.name
-        sink.location = final.location
-      }
+      if (final?.name) sink.name = final.name
+      if (final?.location) sink.location = final.location
+      // The handle Open and Show in folder take (src-tauri/src/received.rs):
+      // an id, never the path, which stays on the Rust side.
+      if (final?.file) sink.savedFile = final.file
     },
     // Deletes the partial file, Rust-side (sink_abort), on Android's granted
     // folder as well as a path. The File System Access writable this mirrors
@@ -222,6 +223,24 @@ export const changeSaveLocation = () => invoke('save_change_folder')
  * @returns {Promise<string | null>}
  */
 export const saveLocation = () => invoke('save_location')
+
+/**
+ * The done screen's and History's Open: the file a sink saved, in its default
+ * app. By id; received.rs refuses an id it did not issue and a type that
+ * would run.
+ *
+ * @param {string} id
+ * @returns {Promise<void>}
+ */
+export const openReceived = id => invoke('received_open', { id })
+
+/**
+ * Show in folder, desktop only.
+ *
+ * @param {string} id
+ * @returns {Promise<void>}
+ */
+export const revealReceived = id => invoke('received_reveal', { id })
 
 /**
  * Always true: sink_write streams straight to disk, so there is no

@@ -382,3 +382,9 @@ qr-drop:not(:defined) { display: block; }
 @media (prefers-reduced-motion: reduce) {
   .icon-btn, .row-details > summary .icon, .switch, .switch::before { transition-duration: 0s; }
 }
+
+/* A History row's Open and Show in folder. Under the facts they act on, with
+ * the first button's label lined up with the text above it: the buttons'
+ * padding is their 3rem target, not an indent. */
+.entry-actions { display: flex; flex-wrap: wrap; gap: var(--sp-1); margin-inline-start: calc(var(--sp-3) * -1); }
+.entry-actions .text-btn { margin-inline-end: 0; }

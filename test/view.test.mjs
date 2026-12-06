@@ -57,7 +57,7 @@ function state(overrides) {
     offer: null, file: null, progress: null, outcome: null, message: null, digest: '',
     dragging: false, copied: null, pairing: false, busy: false, manualError: null,
     mode: 'p2p', beamNode: null, beam: null, dialogNode: null, modal: null, toast: null,
-    beamEnlarged: false, saveLocation: null, canChangeFolder: false,
+    beamEnlarged: false, saveLocation: null, savedFile: null, canChangeFolder: false,
     canSendText: true, isText: false, text: null, draft: '', draftError: null,
     ...overrides,
   })
@@ -302,6 +302,43 @@ test('the app says where a received file went, and only a receive offers to chan
   const failed = state({ ...received, outcome: 'failed', saveLocation: 'Download/qrdrop/x', canChangeFolder: true })
   assert.doesNotMatch(textOf(screenTree(failed, 'done')), /Saved to/)
   assert.ok(!intentsOn(failed, 'done').has('save:change-folder'))
+})
+
+test('the app offers to open what it saved, and never what would run', () => {
+  const file = { name: 'report.pdf', size: 2_097_152 }
+  const received = {
+    screen: 'done', role: 'receiver', outcome: 'received', file, digest: 'ab',
+    saveLocation: 'Downloads/qrdrop/report.pdf',
+  }
+
+  const desktop = state({ ...received, savedFile: { id: 'abc', openable: true, revealable: true } })
+  const offered = intentsOn(desktop, 'done')
+  assert.ok(offered.has('file:open'))
+  assert.ok(offered.has('file:reveal'))
+  for (const intent of offered) assert.ok(!PAIRING_INTENTS.has(intent), intent)
+  // Opening is why the file came, so it is the one primary.
+  const primaries = [...walk(screenTree(desktop, 'done'))].filter(n => n.props?.class?.includes?.('primary'))
+  assert.deepEqual(primaries.map(n => n.props.id), ['btn-open'])
+
+  // A type that would run: Show in folder only, and restart is the primary again.
+  const exe = state({ ...received, savedFile: { id: 'x', openable: false, revealable: true } })
+  assert.ok(!intentsOn(exe, 'done').has('file:open'))
+  assert.ok(intentsOn(exe, 'done').has('file:reveal'))
+
+  // Android: Open, and nothing to show a folder in.
+  const phone = state({ ...received, savedFile: { id: 'p', openable: true, revealable: false } })
+  assert.ok(intentsOn(phone, 'done').has('file:open'))
+  assert.ok(!intentsOn(phone, 'done').has('file:reveal'))
+
+  // The website saved nothing of its own; a failure and a message saved no file.
+  for (const s of [
+    state({ ...received, saveLocation: null }),
+    state({ ...received, outcome: 'failed', savedFile: { id: 'f', openable: true, revealable: true } }),
+    state({ ...received, isText: true, text: 'hi', savedFile: { id: 't', openable: true, revealable: true } }),
+  ]) {
+    const intents = intentsOn(s, 'done')
+    assert.ok(!intents.has('file:open') && !intents.has('file:reveal'))
+  }
 })
 
 /**

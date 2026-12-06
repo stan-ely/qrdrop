@@ -33,6 +33,11 @@ import { pathDescription, LAN_PATH, QUIC_PATH } from '../../src/core/messages.js
  * @property {{ title: string, node: Element | null }} protect
  * @property {{ enabled: boolean, entries: Entry[], error: string | null }} history
  *   what src-tauri/src/history.rs holds, newest first
+ * @property {{ open: boolean, reveal: boolean }} files whether a row may offer
+ *   Open and Show in folder on this platform: main.js passes the two
+ *   functions only where the app saved the files itself
+ * @property {string | null} fileError why the last Open from a row failed --
+ *   the file moved, or nothing opens its type -- said above the list
  * @property {'clear' | 'off' | null} confirm the question Settings is asking
  *   about the history: whether to clear it, or, having just been switched
  *   off, whether to clear what it already holds
@@ -41,7 +46,7 @@ import { pathDescription, LAN_PATH, QUIC_PATH } from '../../src/core/messages.js
  *   shell's LanPlatform has registered, and `prompts` where listening raises
  *   the OS's firewall prompt (lan.rs's MODE, 'prompt')
  *
- * @typedef {import('../../src/web/events.js').TransferRecord} Entry
+ * @typedef {import('./history.js').Listed} Entry
  */
 
 /** @typedef {(intent: string, payload?: any) => void} Dispatch */
@@ -327,9 +332,40 @@ function savedIn({ location, name }) {
  * project: a peer chose it, and here it is read back from a file on disk,
  * which is a second reason it must never become markup.
  *
+ * Open and Show in folder, for a row whose file was received here and whose
+ * place History kept. By the id the app issued, never by the location shown
+ * above them; `saved.openable` is the app's Rust refusing a type that would
+ * run, which it refuses again when asked.
+ *
  * @param {Entry} entry
+ * @param {ShellState['files']} files
+ * @param {Dispatch} dispatch
  */
-function historyEntry(entry) {
+function entryActions(entry, files, dispatch) {
+  const saved = entry.saved
+  if (!saved || entry.outcome !== 'received') return null
+  const name = entry.name == null ? 'the file' : printable(entry.name)
+  const open = files.open && saved.openable
+    ? h('button', {
+      class: 'text-btn', type: 'button', 'aria-label': `Open ${name}`,
+      onclick: () => dispatch('history:open', saved.id),
+    }, 'Open')
+    : null
+  const reveal = files.reveal && saved.revealable
+    ? h('button', {
+      class: 'text-btn', type: 'button', 'aria-label': `Show ${name} in its folder`,
+      onclick: () => dispatch('history:reveal', saved.id),
+    }, 'Show in folder')
+    : null
+  return open || reveal ? h('div', { class: 'entry-actions' }, [open, reveal]) : null
+}
+
+/**
+ * @param {Entry} entry
+ * @param {ShellState['files']} files
+ * @param {Dispatch} dispatch
+ */
+function historyEntry(entry, files, dispatch) {
   const ok = entry.outcome === 'sent' || entry.outcome === 'received' || entry.outcome === 'beamed'
   // A received name is the peer's, kept as it came: printable(), as view.js does.
   const title = entry.kind === 'text' ? 'Message' : entry.name != null ? printable(entry.name) : 'Unknown file'
@@ -347,12 +383,16 @@ function historyEntry(entry) {
       h('span', { class: 'row-value' }, facts.join(' · ')),
       ok ? null : h('span', { class: `entry-outcome ${entry.outcome}` }, OUTCOMES[entry.outcome]),
       entry.location ? h('span', { class: 'row-value' }, `Saved to ${savedIn(entry)}`) : null,
+      entryActions(entry, files, dispatch),
     ]),
   ])
 }
 
-/** @param {ShellState} state */
-function history(state) {
+/**
+ * @param {ShellState} state
+ * @param {Dispatch} dispatch
+ */
+function history(state, dispatch) {
   const { enabled, entries, error } = state.history
   if (error) {
     return [h('section', { class: 'group empty' }, [
@@ -370,7 +410,9 @@ function history(state) {
   }
   return [
     enabled ? null : h('p', { class: 'note' }, 'History is off, so new transfers are not being added.'),
-    h('ol', { class: 'group entries', 'aria-label': 'Past transfers, newest first' }, entries.map(historyEntry)),
+    state.fileError ? h('p', { id: 'history-file-error', class: 'note', role: 'alert' }, state.fileError) : null,
+    h('ol', { class: 'group entries', 'aria-label': 'Past transfers, newest first' },
+      entries.map(entry => historyEntry(entry, state.files, dispatch))),
   ]
 }
 
@@ -386,6 +428,6 @@ export function page(state, dispatch) {
   if (state.page === 'home') return []
   const body = state.page === 'settings' ? settings(state, dispatch)
     : state.page === 'about' ? about(state)
-      : history(state)
+      : history(state, dispatch)
   return [h('div', { class: 'page-body', key: state.page }, body)]
 }

@@ -1836,6 +1836,34 @@ ${buttonCSS()}
   gap: var(--sp-2) var(--sp-3);
 }
 
+/* An action that is a word in a sentence: the done screen's Show in folder
+ * and Change folder, after "Saved to …". A button, because it does something
+ * rather than going somewhere, drawn as a link because it reads as part of
+ * the line. Inline rather than a .btn.small, which took a row of its own on a
+ * short phone (view.js says what was measured). The label stays the
+ * sentence's size; on a coarse pointer the target grows to --tap by padding
+ * that negative margins hand back, so the line box does not grow with it. */
+.inline-action {
+  display: inline;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+  cursor: pointer;
+}
+.inline-action:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: var(--r-sm); }
+@media (pointer: coarse) {
+  .inline-action {
+    display: inline-block;
+    padding-block: calc((var(--tap) - 1lh) / 2);
+    margin-block: calc((var(--tap) - 1lh) / -2);
+  }
+}
+
 /* The route and the digest, one quiet row. A <details> that opens wraps under
  * the badge and takes the width it needs. */
 .done-meta {

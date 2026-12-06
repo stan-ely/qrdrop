@@ -600,6 +600,7 @@ export class QRDropElement extends HTMLElement {
       beam: /** @type {import('./view.js').State['beam']} */ (null),
       beamEnlarged: false,
       saveLocation: /** @type {string | null} */ (null),
+      savedFile: /** @type {SavedFile | null} */ (null),
       canChangeFolder: false,
       // Offered wherever a transfer can run, which is rtcAvailable's test. A
       // native session takes the text itself rather than as a path (_sendText),
@@ -1035,6 +1036,8 @@ export class QRDropElement extends HTMLElement {
       case 'restart': return this._reset()
       case 'copy': return void this._copy(payload)
       case 'save:change-folder': return void this._changeSaveFolder().catch(e => this._fail(e))
+      case 'file:open': return void this._openSaved(getPlatform().openReceived)
+      case 'file:reveal': return void this._openSaved(getPlatform().revealReceived)
       default: throw new Error(`Unknown intent: ${intent}`)
     }
   }
@@ -1535,7 +1538,7 @@ export class QRDropElement extends HTMLElement {
       sas: '', sasWords: [], offer: null, file: null, progress: null,
       outcome: null, message: null, digest: '', pairing: false, copied: null, dragging: false,
       mode: 'p2p', beamNode: null, beam: null, busy: false, manualError: null,
-      path: null, lan: false, quic: false, pathDebug: null, saveLocation: null, canChangeFolder: false,
+      path: null, lan: false, quic: false, pathDebug: null, saveLocation: null, savedFile: null, canChangeFolder: false,
       isText: false, text: null, draftError: null,
       // With the timer above, or a toast standing when the session ended stays
       // for good: measured on a phone, "Press back again to cancel." outlived
@@ -2109,6 +2112,7 @@ export class QRDropElement extends HTMLElement {
           screen: 'done', outcome: 'received',
           file: { name: file.name, size: file.size }, digest: file.digest,
           saveLocation: accepted?.location ?? null,
+          savedFile: textSink ? null : accepted?.savedFile ?? null,
           // Nothing was saved for text, so there is no folder to change yet;
           // Save as file on the done screen goes through the same platform
           // sink and says where it put it.
@@ -2310,6 +2314,7 @@ export class QRDropElement extends HTMLElement {
             // As _startReceive's onFileDone: nothing was saved for text, so
             // there is no location to report and no folder to change yet.
             saveLocation: ev.text === null ? ev.location : null,
+            savedFile: ev.text === null ? ev.file ?? null : null,
             canChangeFolder: ev.text === null && Boolean(getPlatform().changeSaveLocation),
             text: ev.text,
           })
@@ -2605,6 +2610,7 @@ export class QRDropElement extends HTMLElement {
         screen: 'done', outcome: 'received',
         file: { name: sink.name, size: received.size },
         saveLocation: sink.location ?? null,
+        savedFile: sink.savedFile ?? null,
         canChangeFolder: Boolean(getPlatform().changeSaveLocation),
         // The manifest's own hash, which assemble() has just checked the bytes
         // against. On the network path this field holds a chained digest both
@@ -2759,6 +2765,24 @@ export class QRDropElement extends HTMLElement {
    * person has just seen where their file went and can judge whether that was
    * the right place. The file just received stays where it is.
    */
+  /**
+   * The done screen's Open and Show in folder. A failure -- the file moved,
+   * nothing on the phone opens its type -- is a toast, not the error sheet:
+   * the transfer it would describe succeeded, and the sheet would say it had
+   * not.
+   *
+   * @param {((id: string) => Promise<void>) | undefined} action
+   */
+  async _openSaved(action) {
+    const file = this._state.savedFile
+    if (!action || !file) return
+    try {
+      await action(file.id)
+    } catch (error) {
+      this._toast(error instanceof Error ? error.message : String(error))
+    }
+  }
+
   async _changeSaveFolder() {
     const change = getPlatform().changeSaveLocation
     if (!change) return

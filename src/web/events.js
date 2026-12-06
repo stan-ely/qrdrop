@@ -38,6 +38,9 @@
  * @property {string | null} location where a received file was saved, when the
  *   app chose the place itself
  * @property {string} date ISO 8601
+ * @property {string | null} file the app's id for the saved file, so a History
+ *   row can open it. An id the app's Rust issued and resolves itself, never a
+ *   path; history.rs drops one it did not issue.
  */
 
 /**
@@ -76,5 +79,6 @@ export function transferRecord(state, { prior = state, outcome = state.outcome, 
     outcome: outcome ?? 'cancelled',
     location: kind === 'text' ? null : state.saveLocation,
     date: now.toISOString(),
+    file: kind === 'text' ? null : state.savedFile?.id ?? null,
   }
 }

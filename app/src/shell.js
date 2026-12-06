@@ -60,6 +60,11 @@ const ENTRY = { qrdropShell: true }
  * @param {HTMLElement} options.barRoot
  * @param {HTMLElement} options.pageRoot
  * @param {() => Promise<string | null>} [options.changeFolder] Present on Android.
+ * @param {(id: string) => Promise<void>} [options.openFile] Open, for a
+ *   History row whose file this app saved. Absent where the app did not
+ *   choose the place (iOS), and in check-layout.mjs.
+ * @param {(id: string) => Promise<void>} [options.revealFile] Show in folder,
+ *   desktop only.
  * @param {(url: string) => unknown} options.openLink
  * @param {typeof import('./history.js')} [options.history] The store, in the
  *   app's Rust. Absent where there is no shell to keep one, and then History
@@ -68,7 +73,9 @@ const ENTRY = { qrdropShell: true }
  *   "Pair without internet" (offline.js). Shown once main.js reports that a
  *   LanPlatform registered, through setState's `offline.available`.
  */
-export function createShell({ el, barRoot, pageRoot, changeFolder, openLink, history: store, offline }) {
+export function createShell({
+  el, barRoot, pageRoot, changeFolder, openFile, revealFile, openLink, history: store, offline,
+}) {
   const { buildLabel = '', buildHref = '', buildTitle = '' } = document.documentElement.dataset
 
   /** @type {ShellState} */
@@ -86,6 +93,8 @@ export function createShell({ el, barRoot, pageRoot, changeFolder, openLink, his
     // transfer that ends before the first read lands is still refused by
     // history.rs when the switch is off, so this guess cannot record past it.
     history: { enabled: true, entries: [], error: null },
+    files: { open: Boolean(openFile), reveal: Boolean(revealFile) },
+    fileError: null,
     confirm: null,
     offline: { on: offline?.get() ?? false, available: false, prompts: false },
   }
@@ -124,7 +133,25 @@ export function createShell({ el, barRoot, pageRoot, changeFolder, openLink, his
   const open = page => {
     if (state.running) return
     history.pushState(ENTRY, '')
-    setState({ page, saveError: null, confirm: null })
+    setState({ page, saveError: null, fileError: null, confirm: null })
+  }
+
+  /**
+   * A row's Open or Show in folder. A file that has moved since is the
+   * expected failure, and it is said above the list rather than as the
+   * "History could not be read" the store's own errors get: the list is fine.
+   *
+   * @param {((id: string) => Promise<void>) | undefined} action
+   * @param {string} id
+   */
+  async function openSaved(action, id) {
+    if (!action) return
+    try {
+      await action(id)
+      if (state.fileError) setState({ fileError: null })
+    } catch (error) {
+      setState({ fileError: error instanceof Error ? error.message : String(error) })
+    }
   }
 
   async function changeSaveFolder() {
@@ -214,6 +241,8 @@ export function createShell({ el, barRoot, pageRoot, changeFolder, openLink, his
       case 'history:clear': return ask('clear')
       case 'history:clear-confirm': return void answered(store?.clear())
       case 'history:keep': return void answered()
+      case 'history:open': return void openSaved(openFile, String(payload))
+      case 'history:reveal': return void openSaved(revealFile, String(payload))
       // What storage kept, which is off when it refused, so the switch never
       // shows a setting the next send will not read.
       case 'offline:enabled': {

@@ -820,6 +820,22 @@ written file for codes, digests and both messages. On Android the app opts out o
 and device transfer (`gen/` table below), because "on this device only" is what Settings
 says.
 
+**The app opens a received file by an id it issued, never by a path the page names.**
+`sink::finish` registers every file it saved with `app/src-tauri/src/received.rs` under 128
+random bits, and the page (`savedFile`, `history.js`'s `saved`) holds only that id and two
+flags. `received_open` and `received_reveal` resolve it in Rust, first among this run's
+files and then in History, whose `append_in` keeps a record's `file` only if the id
+resolves and copies the target in from the Rust side. A command that took a path from the
+page would be `given_path`'s hole again, now with a launch at the end of it. Open is
+withheld for a type whose default handler runs it (`openable`, a denylist), and **refused in
+Rust as well as left off the screen**, because the peer chose the name. Do not "simplify"
+the check down to the view. On Windows `finish` writes a `Zone.Identifier` stream
+(ZoneId=3), so a received `.exe` double-clicked from Show in folder meets SmartScreen
+anyway. The opener calls are its Rust API, which `capabilities/default.json`'s narrow
+`opener:allow-open-url` scope does not govern and need not widen for. Android opens
+through `StoragePlugin.kt`'s `openFile`, an `ACTION_VIEW` with a read grant, and has no
+Show in folder.
+
 **No new runtime dependencies.** Four, plus one optional. The stated position
 (`src/cli.js` header) is that every dependency is one more thing between `npm install`
 and a working transfer. The one exception is the CLI's platform packages

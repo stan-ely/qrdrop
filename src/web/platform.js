@@ -42,6 +42,12 @@ import { createSink as webCreateSink, canStreamToDisk as webCanStreamToDisk } fr
  *   new folder to save into and resolves to its name, or null when nothing
  *   changed. Its presence is what puts "Change folder" on the done screen, so
  *   only a platform with a folder to change (the Android app) registers it.
+ * @property {(id: string) => Promise<void>} [openReceived] Opens a file the
+ *   app saved, in its default app, by the id its sink returned (`savedFile`).
+ *   Never a path: the app's Rust resolves the id and refuses what would run.
+ *   Only the app registers it; the website's files are the browser's.
+ * @property {(id: string) => Promise<void>} [revealReceived] Shows that file
+ *   in the system file manager. The app registers it on desktop only.
  * @property {NativeSession} [session] A transfer run outside this page --
  *   by qrdrop-session in the app's Rust (app/src/native.js) -- with
  *   element.js drawing what it reports instead of running room.js itself.
@@ -73,7 +79,7 @@ import { createSink as webCreateSink, canStreamToDisk as webCanStreamToDisk } fr
  *   | { t: 'lan' }
  *   | { t: 'quic' }
  *   | { t: 'sent', digest: string }
- *   | { t: 'received', name: string, size: number, digest: string, location: string, text: string | null }
+ *   | { t: 'received', name: string, size: number, digest: string, location: string, text: string | null, file: SavedFile | null }
  *   | { t: 'declined' }
  *   | { t: 'error', message: string }} NativeEvent
  */

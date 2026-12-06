@@ -44,6 +44,9 @@ use base64::Engine as _;
 use serde::Serialize;
 use tauri_plugin_fs::{FilePath, FsExt, OpenOptions};
 
+use tauri::Manager;
+
+use crate::received::{ReceivedFiles, Saved, SavedFile};
 use crate::storage;
 
 /// Whether this platform's IPC delivers an invoke request's raw body. Mirrors
@@ -69,6 +72,9 @@ pub struct Open {
     path: FilePath,
     pub file: fs::File,
     kind: Kind,
+    /// The name it was saved under, which decides whether Open is offered
+    /// (received.rs). A MediaStore download's can still change at publish.
+    name: String,
 }
 
 /// What made the destination, which decides what closing and aborting owe it.
@@ -100,13 +106,16 @@ pub struct Opened {
     location: Option<String>,
 }
 
-/// What `sink_close` tells tauri-sink.js when the saved name changed on the
-/// way: a MediaStore download is named for good only when it is published, so
-/// a second `report.pdf` becomes `report (1).pdf` at close and not at open.
+/// What `sink_close` tells tauri-sink.js. `name` and `location` only when the
+/// saved name changed on the way: a MediaStore download is named for good only
+/// when it is published, so a second `report.pdf` becomes `report (1).pdf` at
+/// close and not at open. `file` is the handle the done screen's Open and Show
+/// in folder take (received.rs), and None only for iOS's chosen file.
 #[derive(Serialize)]
 pub struct Closed {
-    pub name: String,
-    pub location: String,
+    pub name: Option<String>,
+    pub location: Option<String>,
+    pub file: Option<SavedFile>,
 }
 
 /// A path the page names, accepted only if the person handed it to this app:
@@ -170,7 +179,7 @@ pub async fn sink_open(
             let mut options = OpenOptions::new();
             options.write(true).create(true).truncate(true);
             let file = app.fs().open(path.clone(), options).map_err(|e| e.to_string())?;
-            (Open { path, file, kind: Kind::Chosen }, name, None)
+            (Open { path, file, kind: Kind::Chosen, name: name.clone() }, name, None)
         }
         None => open_new(&app, name, mime.as_deref()).await?,
     };
@@ -202,7 +211,8 @@ pub async fn open_new(
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or(name);
             let location = storage::display_location(&path);
-            (Open { path: FilePath::Path(path), file, kind: Kind::Created }, saved, Some(location))
+            let open = Open { path: FilePath::Path(path), file, kind: Kind::Created, name: saved.clone() };
+            (open, saved, Some(location))
         }
         #[cfg(target_os = "android")]
         storage::Destination::Granted => {
@@ -239,7 +249,7 @@ async fn open_android(
         }
     };
     let location = format!("{}/{}", created.folder, created.name);
-    Ok((Open { path, file, kind }, created.name, Some(location)))
+    Ok((Open { path, file, kind, name: created.name.clone() }, created.name, Some(location)))
 }
 
 /// Appends one coalesced block: in the invoke request's raw body where the IPC
@@ -316,29 +326,40 @@ pub async fn sink_close(
     let Some(open) = state.0.lock().unwrap().take() else {
         return Ok(None);
     };
-    finish(&app, open).await
+    finish(&app, open).await.map(Some)
 }
 
-/// [`sink_close`]'s work, for an [`Open`] held anywhere.
-pub async fn finish(app: &tauri::AppHandle, open: Open) -> Result<Option<Closed>, String> {
-    let Open { path, mut file, kind } = open;
+/// [`sink_close`]'s work, for an [`Open`] held anywhere. Registers the
+/// finished file with received.rs, which is the only way the page can later
+/// ask for it to be opened, and on Windows marks it as downloaded.
+pub async fn finish(app: &tauri::AppHandle, open: Open) -> Result<Closed, String> {
+    let Open { path, mut file, kind, name } = open;
     file.flush().map_err(|e| e.to_string())?;
     drop(file);
+    let mut closed = Closed { name: None, location: None, file: None };
     #[cfg(target_os = "android")]
     if let (Kind::Download, FilePath::Url(url)) = (kind, &path) {
-        let name = storage::android::finish_download(app, url.as_str()).await.ok().flatten();
-        return Ok(name.map(|name| Closed {
-            location: format!("Download/{}/{name}", storage::FOLDER_NAME),
-            name,
-        }));
+        if let Some(published) = storage::android::finish_download(app, url.as_str()).await.ok().flatten() {
+            closed.location = Some(format!("Download/{}/{published}", storage::FOLDER_NAME));
+            closed.name = Some(published);
+        }
     }
-    let _ = kind;
-    if needs_media_rescan(&path) {
+    if kind != Kind::Download && needs_media_rescan(&path) {
         let mut options = OpenOptions::new();
         options.write(true).append(true);
-        let _ = app.fs().open(path, options);
+        let _ = app.fs().open(path.clone(), options);
     }
-    Ok(None)
+    // A file the person chose in iOS's save() is theirs to find; nothing there
+    // offers to open it.
+    if kind != Kind::Chosen {
+        #[cfg(windows)]
+        if let FilePath::Path(p) = &path {
+            crate::received::mark_of_the_web(p);
+        }
+        let saved = Saved { target: path.to_string(), name: closed.name.clone().unwrap_or(name) };
+        closed.file = Some(app.state::<ReceivedFiles>().register(saved));
+    }
+    Ok(closed)
 }
 
 /// Whether closing `path` leaves Android's media index stale -- a `content://`

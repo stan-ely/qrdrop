@@ -153,7 +153,8 @@ before relying on it. The mechanisms referred to here are described in
 - **The app keeps a history, and the names in it rest on the device.** The
   desktop and Android apps list past transfers under History: each file's
   name, its size, which way it went, when, by which route, how it ended, and
-  where a received file was saved. It is one file in the app's data
+  where a received file was saved (the full path or Android document URI,
+  which is what lets a row's Open find the file again). It is one file in the app's data
   directory, unencrypted, readable by anything that can read that app's data
   (on a desktop, any program running as you; on Android, the app itself and
   anyone with root). A received file's name was chosen by the peer. It is on by
@@ -173,6 +174,17 @@ before relying on it. The mechanisms referred to here are described in
   files. What History adds is the names of files you *sent*, and of transfers
   that failed, were declined or were cancelled, which leave nothing else
   behind.
+- **The app opens what it received only by its own handle, and never a type that
+  would run.** The done screen and History offer Open and, on a desktop, Show in
+  folder. The page asks for a file by an id the app's Rust issued when it saved
+  that file, never by a path, so a compromised page cannot have the app open an
+  arbitrary file. Open is withheld, and refused in Rust if asked anyway, for
+  executables, scripts, shortcuts and installers (`.exe`, `.bat`, `.js`, `.lnk`,
+  `.msi`, `.app`, `.sh` and similar), because the peer chose the name and one tap
+  would run its code. Show in folder still works for those. On Windows every
+  received file is marked as downloaded from the internet (Mark-of-the-Web), so
+  SmartScreen and Office's Protected View treat it as they would a browser
+  download.
 - **Beam transfers are in the clear.** No handshake means no key agreement and
   no SAS. Anyone who can see the sender's screen — or a photograph of it, or a
   camera in the room — has the file. It is offered for air-gapped machines,

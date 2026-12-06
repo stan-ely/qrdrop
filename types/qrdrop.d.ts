@@ -454,6 +454,19 @@ type FrameExpectation = Pick<FrameHeader, 'type' | 'fileSeq' | 'index'>
  */
 type FileSource = import('../src/core/source.js').FileSource
 
+/**
+ * A received file the app saved, as the page may know it: an id the app's
+ * Rust issued and resolves itself, and what may be asked of it. Never a path
+ * (app/src-tauri/src/received.rs says why).
+ */
+interface SavedFile {
+  id: string
+  /** False for a type whose default handler would run it. */
+  openable: boolean
+  /** Whether this platform has a Show in folder (desktop). */
+  revealable: boolean
+}
+
 /** Where received bytes land. See web/sink.js for the two implementations. */
 interface Sink {
   /** False when the whole file must accumulate in memory before it can be saved. */
@@ -466,6 +479,11 @@ interface Sink {
    * browser's picker or download manager was the person's own choice.
    */
   location?: string
+  /**
+   * The app's handle on the file it saved, for the done screen's Open and
+   * Show in folder. Known only after close(), and only to the app's sink.
+   */
+  savedFile?: SavedFile
   write(chunk: Bytes): Promise<void>
   close(): Promise<void>
   abort(): Promise<void>

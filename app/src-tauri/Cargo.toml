@@ -56,6 +56,10 @@ tauri-plugin-deep-link = "2"
 # About's external links, handed to the system browser.
 tauri-plugin-opener = "2"
 serde = { version = "1.0.229", features = ["derive"] }
+# The ids received.rs hands the page for a saved file: 128 bits from the OS,
+# so one cannot be guessed. Already in Cargo.lock at this version through the
+# session crates, which use it for the same purpose.
+rand_core = { version = "0.6.4", features = ["getrandom"] }
 serde_json = "1.0.151"
 # The local-network fast path's relay (src/lan.rs): a listener a webview
 # cannot be, forwarding sealed frames between this app's page on 127.0.0.1
