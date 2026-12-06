@@ -228,6 +228,8 @@ interface ResolvedAttempt {
   strategy: string
   room: import('@trystero-p2p/nostr').Room
   frameAction: import('@trystero-p2p/nostr').MessageAction
+  /** The host's pick, sent on it once this attempt wins (openRoom). Made in joinVia so a guest hears one from the start. */
+  pickAction: import('@trystero-p2p/nostr').MessageAction
   setFrameHandler: (fn: (bytes: Bytes) => unknown) => void
   /** Hands one of the paired peer's frames in, or holds it until onFrame(). Returns the handler's verdict, if it gives one. */
   deliver: (bytes: Bytes) => unknown

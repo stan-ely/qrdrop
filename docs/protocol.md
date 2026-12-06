@@ -32,15 +32,22 @@ The QR carries 32 bytes of CSPRNG output. Everything else derives from it:
 | `HKDF(ECDH, salt=secret, "sas")` | the four emoji shown on both screens |
 | `HKDF(ECDH, salt=secret, "pick")` | 16 bytes the host sends on the `pick` action, saying which network it kept |
 
-Pairing joins every signalling network at once, and each side keeps the first
+Pairing joins every signalling network at once, and the host keeps the first
 one to finish its key exchange. Nothing used to make the two sides agree, so
 when two networks finished within a few milliseconds the host could keep one
 and the guest the other, and they would show SASes that disagree with no
 attacker anywhere. The host now sends the pick on the room it kept, before
-either side shows its SAS. Only a holder of that session can derive it, so a
-guest can follow it without being steered by a stranger holding the code.
-Guests do not act on it yet; [the design note](notes/pairing-race.md) has the
-order this ships in and why.
+either side shows its SAS, and a guest keeps every network that finishes until
+the pick arrives on one; that is the one it pairs on. Only a holder of that
+session can derive the pick, so a stranger holding the code cannot steer a
+guest with one, and a pick that does not match is dropped rather than fatal.
+
+A guest waits for a pick only from a host that sent a commitment (below).
+Picks and commitments shipped in the same release, so a host that committed
+always sends one, and a host that sent its key without committing is older,
+never sends a pick, and is paired with on the first network to finish, as
+before. That is what lets a new guest pair with an old host with no timeout.
+[The design note](notes/pairing-race.md) has how the race was found.
 
 Neither side sends its ECDH key until it has the other's commitment to one.
 On joining, each sends `C = SHA-256("qrdrop commit v1" || key)` on the

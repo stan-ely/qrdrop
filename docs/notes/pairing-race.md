@@ -1,6 +1,6 @@
 # The pairing network race
 
-Found 2026-11-03, while chasing a CI flake. Nothing here is built yet beyond the stopgap.
+Found 2026-11-03, while chasing a CI flake. Steps 1 and 2 are built; see Status.
 This file is the design and its tracking document. When the fix ships, the behaviour moves
 into `docs/protocol.md` and the invariant into CLAUDE.md, and this file records only how it
 was found.
@@ -9,11 +9,11 @@ was found.
 
 | Step | State | Notes |
 |---|---|---|
-| Stopgap: session tests on one network | done | `config` in `crates/qrdrop-session/tests/session.rs` pins Nostr; `config_race` keeps one test on both |
-| Reproduction | done | `both_sides_of_a_raced_pairing_keep_the_same_network`, ignored; fails in its first round |
+| Stopgap: session tests on one network | done, then undone in step 3 | `config` in `crates/qrdrop-session/tests/session.rs` pinned Nostr while the race was open |
+| Reproduction | done | `both_sides_of_a_raced_pairing_keep_the_same_network`; with the guest's wait taken out it fails in its first or second round |
 | 1. Hosts send a pick | built, awaiting release | `HKDF(ECDH, salt=secret, "pick")`, 16 bytes, base64url text on the `pick` action to the paired peer; `Pairing::pick` / `session.pick`, in `test/vectors/session.json`. New senders passed interop against the 0.7.0 Node and Rust receivers, all four pairings, over the public relays |
-| 2. Guests follow the pick | not started | a release after 1, for the reason under **Compatibility** |
-| 3. Unpin the tests, docs | not started | |
+| 2. Guests follow the pick | built, awaiting release | only when the latched host committed, so an old host costs no wait (**Compatibility**). `joinVia` in room.js and `Attempt::run` in pair.rs; a pick that does not match is dropped. JS: `test/room.test.mjs` forces opposite finishing orders on two fake networks. Rust: `a_guest_waits_for_the_pick_of_a_host_that_committed` |
+| 3. Unpin the tests, docs | done | the reproduction is no longer ignored, and `config` races both networks again (12 runs of the file clean on Windows); `docs/protocol.md` describes the pick |
 
 ## The bug
 
@@ -84,22 +84,23 @@ is that one network or the other is often down or blocked.
 
 - **A new host and an old guest.** The old guest has no handler for the pick and ignores
   it, so it behaves as it does today. This is why step 1 can ship alone.
-- **An old host and a new guest.** The old host never sends a pick, so the guest needs a
-  fallback: after a short wait with no pick, keep the first winner, as today. That wait
-  makes every pairing with an old host slower, so step 2 ships a release after step 1, when
-  most hosts already send picks. This is the same order offline pairing's phase A and B
-  follow.
+- **An old host and a new guest.** The old host never sends a pick. This was going to need
+  a fallback, a short wait with no pick and then the first winner, which would have made
+  every pairing with an old host slower and is why step 2 was to wait a release.
 
-Open: how long that wait is, and whether the key message can carry a capability flag so a
-guest knows at once that no pick is coming. Trystero's key payload is fixed bytes on both
-ends, so a flag means a second action rather than a field. Settle this before step 2.
+  The SAS commitment answered it instead. A host from the release that sends picks also
+  sends `ecdh-commit` before its key, and an older one sends a bare key. So the commitment
+  is the capability flag this section once asked for: a guest latched on a host that
+  committed waits for its pick, and one latched on a bare key keeps the first winner at
+  once, with no timeout. Steps 1 and 2 can then ship together.
 
 ## What changes where
 
 - `crates/qrdrop-session/src/pair.rs`: the host sends the pick after its winner; the guest's
   loop waits for one. Losers still leave in the background.
-- `src/transport/room.js`: the same in `openRoom`. Its `Promise.any` becomes a loop that
-  keeps settled attempts until the pick.
+- `src/transport/room.js`: the same, but the wait is in `joinVia` rather than `openRoom`:
+  a guest's attempt resolves only once its pick arrives, so `Promise.any` needed no change
+  and takes the attempt the host is in. `pair.rs` does the same in `Attempt::run`.
 - `test/room.test.mjs` and `tests/session.rs`: the ignored reproduction comes back on, and
   `config` goes back to racing both networks.
 - `docs/protocol.md`: the pick, under pairing.

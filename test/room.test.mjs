@@ -445,6 +445,120 @@ test('a peer from before commitments, which sends its key on join, still pairs w
 })
 
 /**
+ * A strategy whose peers' keys reach this side `ms` late, so a test can decide
+ * which network finishes first on which side.
+ *
+ * @param {SignalingStrategy} strategy
+ * @param {number} ms
+ * @returns {SignalingStrategy}
+ */
+function slowKeys(strategy, ms) {
+  return {
+    ...strategy,
+    join: /** @type {any} */ ((/** @type {any} */ config, /** @type {string} */ topic) => {
+      const room = /** @type {any} */ (strategy.join(config, topic))
+      const make = room.makeAction.bind(room)
+      room.makeAction = (/** @type {string} */ namespace) => {
+        const action = make(namespace)
+        if (namespace !== 'ecdh') return action
+        /** @type {Function | null} */
+        let handler = null
+        Object.defineProperty(action, 'onMessage', {
+          get: () => handler && ((/** @type {unknown[]} */ ...args) => setTimeout(() => handler?.(...args), ms)),
+          set: fn => { handler = fn },
+        })
+        return action
+      }
+      return room
+    }),
+  }
+}
+
+test('when two networks finish in opposite orders on the two sides, the guest follows the host', async () => {
+  // The race in docs/notes/pairing-race.md, forced: the host finishes on A
+  // first and the guest on B. Each keeping its own first winner gave two
+  // SASes that disagree with nobody attacking. The guest now waits on B for
+  // a pick the host never sends there, and takes A when the pick lands.
+  const secret = generateSecret()
+  const [topic, password] = await Promise.all([deriveTopic(secret), derivePassword(secret)])
+  const a = fakeNetwork().strategy
+  const b = fakeNetwork().strategy
+  const named = (/** @type {SignalingStrategy} */ s, /** @type {string} */ name) => ({ ...s, name })
+  /** @type {Record<string, string>} */
+  const via = {}
+  const open = (/** @type {'host' | 'guest'} */ role, /** @type {SignalingStrategy[]} */ strategies) =>
+    openRoom({
+      topic, password, secret, role, strategies, iceServers: [], timeoutMs: 5000,
+      onStatus: line => { const m = /^Paired over (\w+)$/.exec(line); if (m) via[role] = m[1] },
+    })
+
+  const [host, guest] = await Promise.all([
+    open('host', [named(a, 'A'), named(slowKeys(b, 150), 'B')]),
+    open('guest', [named(slowKeys(a, 150), 'A'), named(b, 'B')]),
+  ])
+  try {
+    assert.equal(via.host, 'A', 'the host should have finished on A first, or this forces nothing')
+    assert.equal(via.guest, 'A', 'the guest kept the network the host did not')
+    assert.equal(guest.session.sas, host.session.sas)
+  } finally {
+    host.close()
+    guest.close()
+  }
+})
+
+test('a guest paired with a host that committed waits for its pick, and a wrong one changes nothing', async () => {
+  const secret = generateSecret()
+  const [topic, password] = await Promise.all([deriveTopic(secret), derivePassword(secret)])
+  const { strategy } = fakeNetwork()
+  let resolved = false
+  const guest = openRoom({ topic, password, secret, role: 'guest', strategies: [strategy], iceServers: [], timeoutMs: 3000 })
+  guest.then(() => { resolved = true }, () => {})
+
+  const { createEphemeralKeypair, exportPublicKey, commitment, establishSession } = await import('../src/core/session.js')
+  const { fromBase64url } = await import('../src/core/secret.js')
+  const keypair = await createEphemeralKeypair()
+  const mine = await exportPublicKey(keypair)
+  const host = member(strategy, topic, password)
+  const pick = host.room.makeAction('pick')
+  await tick()
+  await host.commit.send(toBase64url(await commitment(mine)))
+  await tick()
+  assert.equal(host.heard.ecdh.length, 1, 'the guest latched and revealed its key')
+  await host.ecdh.send(toBase64url(mine))
+  await tick(100)
+  assert.equal(resolved, false, 'the guest resolved on a network the host had not picked')
+
+  await pick.send('not-the-pick')
+  await tick()
+  assert.equal(resolved, false, 'a pick that does not match moved the guest')
+
+  const session = await establishSession({
+    keypair, peerPublicRaw: fromBase64url(/** @type {string} */ (host.heard.ecdh[0].data)), secret, role: 'host',
+  })
+  await pick.send(session.pick)
+  const paired = await guest
+  assert.equal(paired.session.sas, session.sas)
+  paired.close()
+  await host.room.leave()
+})
+
+test('a guest paired with a host from before commitments does not wait for a pick it will never get', async () => {
+  const secret = generateSecret()
+  const [topic, password] = await Promise.all([deriveTopic(secret), derivePassword(secret)])
+  const { strategy } = fakeNetwork()
+  const guest = openRoom({ topic, password, secret, role: 'guest', strategies: [strategy], iceServers: [], timeoutMs: 2000 })
+
+  const { createEphemeralKeypair, exportPublicKey } = await import('../src/core/session.js')
+  const old = member(strategy, topic, password)
+  await tick()
+  for (const id of old.heard.joined) await old.ecdh.send(toBase64url(await exportPublicKey(await createEphemeralKeypair())), { target: id })
+  const paired = await guest
+  assert.equal(typeof paired.session.sas, 'string')
+  paired.close()
+  await old.room.leave()
+})
+
+/**
  * Whether `needle` appears as a contiguous run in `haystack`. Naive on
  * purpose: the inputs here are a handful of 16 KiB frames, and a real
  * substring search would be more code than the test it serves.

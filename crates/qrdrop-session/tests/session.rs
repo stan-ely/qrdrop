@@ -23,17 +23,15 @@ use tryst::wire::Payload;
 
 const WAIT: Duration = Duration::from_secs(30);
 
-/// One network, Nostr, for every test that is about something other than
-/// pairing. Racing both here put the two sides on different networks about
-/// one pairing in 275 (measured over 25 runs of this file under WSL): the
+/// Both networks, as the CLI and the app join them, for every test. The
 /// stand-in serves both from one socket, so they finish within a few
-/// milliseconds of each other, and each side keeps whichever finished first
-/// for it. That is a real bug in `open_room`, not in these tests
-/// (docs/notes/pairing-race.md), and it failed whichever test it landed in --
-/// a SAS that disagreed, or a transfer into a room the other side had left.
-/// The race itself is exercised by `config_race` and the tests that use it.
+/// milliseconds of each other, which is the pairing race at its most likely
+/// (docs/notes/pairing-race.md). These tests ran on Nostr alone while that
+/// race was open, because it put the two sides on different networks about
+/// one pairing in 275 and failed whichever test it landed in. With the guest
+/// following the host's pick, every test here is a check on that too.
 fn config(secret: &Secret, role: Role, url: &str) -> OpenConfig {
-    config_over(secret, role, url, &[Strategy::Nostr])
+    config_race(secret, role, url)
 }
 
 /// Both networks, as the CLI and the app join them.
@@ -262,19 +260,18 @@ async fn two_pairings_over_one_secret_share_no_keys() {
 }
 
 /// The pairing network race (docs/notes/pairing-race.md): each side of
-/// `open_room` keeps whichever network finished first for it, with a keypair
-/// of its own per network, so two sides that keep different ones show
-/// different SASes and talk into different rooms. It needs the two networks
-/// to finish within a few milliseconds, which load provides and an idle
-/// machine does not: 1000 pairings one after another never showed it on
+/// `open_room` used to keep whichever network finished first for it, with a
+/// keypair of its own per network, so two sides that kept different ones
+/// showed different SASes and talked into different rooms. It needs the two
+/// networks to finish within a few milliseconds, which load provides and an
+/// idle machine does not: 1000 pairings one after another never showed it on
 /// Windows, while the whole file in parallel did. So this pairs many at
-/// once, and is ignored until the fix lands. `cargo test -p qrdrop-session
-/// --all-features --test session -- --ignored` runs it.
+/// once. What fixes it is the guest following the host's pick; with that
+/// wait taken out this fails in its first or second round, so five is margin.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-#[ignore = "fails until the pairing network race is fixed: docs/notes/pairing-race.md"]
 async fn both_sides_of_a_raced_pairing_keep_the_same_network() {
     let url = format!("ws://{}", standin::start().await);
-    for round in 0..20 {
+    for round in 0..5 {
         let pairings: Vec<_> = (0..24)
             .map(|_| {
                 let url = url.clone();
@@ -423,6 +420,82 @@ async fn a_member_who_has_not_committed_never_receives_the_key() {
     .expect("a committed member never got the key");
     host.abort();
     grinder.leave().await;
+}
+
+/// The guest's half of the race fix: paired with a host that committed, it
+/// resolves only once that host's pick arrives, and a pick that does not
+/// match moves nothing. Paired with a host from before commitments, which
+/// never picks, it resolves at once, as it always did. The host here is a
+/// bare tryst room doing the exchange by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_guest_waits_for_the_pick_of_a_host_that_committed() {
+    for committed in [true, false] {
+        let url = format!("ws://{}", standin::start().await);
+        let secret = Secret::generate();
+        let guest = tokio::spawn(open_room(config(&secret, Role::Guest, &url)));
+        let mut jc = JoinConfig::new(
+            Strategy::Nostr,
+            "qrdrop",
+            &secret.topic(),
+            &secret.password(),
+            &[&url],
+        );
+        jc.bind = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let mut host = join(jc).await.unwrap();
+        let mine = Keypair::generate();
+        let public = mine.public_key_b64url();
+        let commitment = mine.commitment_b64url();
+        let mut mine = Some(mine);
+
+        let (peer, pairing) = timeout(WAIT, async {
+            loop {
+                match host.next_event().await.expect("the room closed") {
+                    RoomEvent::Joined(peer) => {
+                        let (action, text) = if committed {
+                            (COMMIT_ACTION, commitment.clone())
+                        } else {
+                            (KEY_ACTION, public.clone())
+                        };
+                        let _ = host.send(action, Payload::Text(text), None, Some(&peer)).await;
+                    }
+                    RoomEvent::Message { peer, message } if message.action == KEY_ACTION => {
+                        let Payload::Text(theirs) = message.payload else { continue };
+                        if committed {
+                            let _ = host
+                                .send(KEY_ACTION, Payload::Text(public.clone()), None, Some(&peer))
+                                .await;
+                        }
+                        let kp = mine.take().expect("one key from the guest");
+                        return (peer, kp.establish_b64url(&theirs, &secret, Role::Host).unwrap());
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("the guest never sent its key");
+
+        if committed {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(!guest.is_finished(), "the guest resolved before the host picked");
+            let _ = host
+                .send(PICK_ACTION, Payload::Text("not-the-pick".into()), None, Some(&peer))
+                .await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(!guest.is_finished(), "a pick that does not match moved the guest");
+            let _ = host
+                .send(PICK_ACTION, Payload::Text(pairing.pick()), None, Some(&peer))
+                .await;
+        }
+        let g = timeout(WAIT, guest)
+            .await
+            .expect("the guest never resolved")
+            .unwrap()
+            .unwrap();
+        assert_eq!(g.sas(), pairing.sas(), "committed: {committed}");
+        g.reject().await;
+        host.leave().await;
+    }
 }
 
 #[tokio::test]
@@ -628,10 +701,9 @@ async fn a_locator_nobody_answers_at_falls_back_to_the_room() {
     });
     let (h, g, _, said) = open_offline(config(&secret, Role::Host, &url), guest).await;
     let (h, g) = (h.unwrap(), g.unwrap());
-    assert_eq!(
-        (h.via(), g.via()),
-        (Via::Network(Strategy::Nostr), Via::Network(Strategy::Nostr))
-    );
+    // Either network, so long as both sides are on the same one.
+    assert!(matches!(h.via(), Via::Network(_)), "{:?}", h.via());
+    assert_eq!(h.via(), g.via());
     assert_eq!(h.sas(), g.sas());
     assert!(
         said.iter()

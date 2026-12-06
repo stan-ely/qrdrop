@@ -98,12 +98,13 @@ ask whether qrdrop may accept connections. The code also shows your local addres
 anyone who can see it. `--offline` beside `--no-lan` is refused, since they ask for
 opposite things.
 
-**Getting ready to fix a false code mismatch.** Pairing looks for the other device on
-two networks at once, and each device used to keep whichever answered first for it. Very
-occasionally the two devices kept different ones, and then the four symbols did not match
-even though nothing was wrong. The device showing the code now tells the other which
-network it kept. Nothing acts on that yet: a later version will follow it, and this
-release makes sure the devices people already have are telling it.
+**Fixed: the four symbols could disagree with nobody interfering.** Pairing looks for the
+other device on two networks at once, and each device used to keep whichever answered first
+for it. Very occasionally the two devices kept different ones, and then the four symbols did
+not match even though nothing was wrong, and a transfer started anyway would hang. The
+device showing the code now tells the other which network it kept, and the device that
+scanned waits to hear it before showing anything. Paired with a device on an older version,
+it pairs as it did before, with no extra wait.
 
 ## 0.7.0 — 2026-11-03
 

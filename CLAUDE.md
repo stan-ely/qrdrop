@@ -524,6 +524,19 @@ second step, and not a cleanup. `test/room.test.mjs` and
 `a_member_who_has_not_committed_never_receives_the_key` in `tests/session.rs` stand a
 member in the room that never commits and assert it never sees our key.
 
+**A guest pairs on the network the host picked, and waits for the pick only from a host
+that committed.** Each side used to keep its own first network to finish, so two finishing
+within milliseconds left the sides on different ones: two SASes that disagree, with nobody
+attacking (`docs/notes/pairing-race.md`). The host sends `pick` on the room it kept, before
+any SAS, and a guest's attempt resolves only when it arrives — in `joinVia`, not `openRoom`,
+so `Promise.any` takes the attempt the host is in, and in `Attempt::run` in `pair.rs`. The
+commitment is the capability flag: a host that sent one sends picks, and a bare key is an
+older host that never will, which keeps first-winner with no timeout. Do not add a timeout
+fallback for a committed host that sends no pick; that host is not following the protocol,
+and the pairing deadline already ends it. A pick that does not match is dropped, never
+fatal. `test/room.test.mjs` forces opposite finishing orders on two fake networks, and
+`tests/session.rs` races both networks in every test, as the shipped binaries do.
+
 **`decodeSecret` accepts the code only from a URL fragment, never the query string.** A
 fragment is the one part of a URL never sent to the server, which is the entire reason a
 link may carry a decryption key. Accepting `?code=` would silently start leaking secrets

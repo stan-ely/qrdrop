@@ -219,7 +219,7 @@ impl Paired {
         Paired {
             pairing: met.pairing,
             via: Via::Local,
-            hold: Hold::start(Carrier::socket(met.socket)),
+            hold: Hold::start(Carrier::socket(met.socket), vec![]),
             peer: met.peer,
         }
     }
@@ -241,11 +241,11 @@ pub(crate) struct Hold {
 }
 
 impl Hold {
-    fn start(mut carrier: Carrier) -> Hold {
+    fn start(mut carrier: Carrier, frames: Vec<Vec<u8>>) -> Hold {
         let (stop, mut stopped) = oneshot::channel();
         let task = tokio::spawn(async move {
             let mut early = Early {
-                frames: vec![],
+                frames,
                 left: false,
             };
             loop {
@@ -315,6 +315,8 @@ struct Won {
     room: RoomHandle,
     peer: String,
     pairing: Pairing,
+    /// The peer's frames that arrived while a guest waited for the pick.
+    early: Vec<Vec<u8>>,
 }
 
 /// Join every network in `cfg`, pair on the first to complete the key
@@ -456,7 +458,7 @@ pub async fn open_room(#[allow(unused_mut)] mut cfg: OpenConfig) -> Result<Paire
     Ok(Paired {
         pairing: w.pairing,
         via: Via::Network(w.network),
-        hold: Hold::start(Carrier::room(w.room, w.peer.clone())),
+        hold: Hold::start(Carrier::room(w.room, w.peer.clone()), w.early),
         peer: w.peer,
     })
 }
@@ -504,6 +506,7 @@ impl Attempt {
         // older peer that never commits gets.
         let mut latched: Option<String> = None;
         let mut theirs_committed: Option<String> = None;
+        let mut early_picks: Vec<String> = vec![];
 
         let mut room = tokio::select! {
             r = join(self.join.clone()) => r.map_err(|e| (self.strategy, e.to_string()))?,
@@ -578,21 +581,78 @@ impl Attempt {
                         )
                         .await;
                     }
-                    return match kp.establish_b64url(&theirs, &self.secret, self.role) {
-                        Ok(pairing) => {
-                            // Latched: every announce after this is a stranger's
-                            // or a second holder of the code, and answering one
-                            // costs a connection for the length of the transfer.
-                            room.only(&peer);
-                            Ok(Won {
-                                network: self.strategy,
-                                room,
-                                peer,
-                                pairing,
-                            })
-                        }
-                        Err(e) => fail(room, e.to_string()).await,
+                    let pairing = match kp.establish_b64url(&theirs, &self.secret, self.role) {
+                        Ok(p) => p,
+                        Err(e) => return fail(room, e.to_string()).await,
                     };
+                    // Latched: every announce after this is a stranger's or a
+                    // second holder of the code, and answering one costs a
+                    // connection for the length of the transfer.
+                    room.only(&peer);
+                    // A guest follows the host's pick, and a commitment is how
+                    // it knows one is coming: picks and commitments shipped in
+                    // one release, so a host that committed names the network
+                    // it kept, and one that sent a bare key is older and keeps
+                    // the first-winner rule. `joinVia` in room.js says why the
+                    // wait could not come before that.
+                    let mut early = vec![];
+                    if self.role == Role::Guest && theirs_committed.is_some() {
+                        let want = pairing.pick();
+                        if !early_picks.contains(&want) {
+                            loop {
+                                let e = tokio::select! {
+                                    e = room.next_event() => e,
+                                    _ = until(&mut self.cancelled) => return fail(room, "superseded".into()).await,
+                                };
+                                match e {
+                                    None => return Err((self.strategy, "the room closed".into())),
+                                    // The host kept another network and left
+                                    // this one, which is the race resolving.
+                                    Some(RoomEvent::Left(p)) if p == peer => {
+                                        return fail(room, "the other device left".into()).await;
+                                    }
+                                    Some(RoomEvent::Message { peer: p, message }) if p == peer => {
+                                        match (message.action.as_str(), message.payload) {
+                                            // One that does not match is
+                                            // dropped, never fatal: only the
+                                            // holder of this session sent it.
+                                            (PICK_ACTION, Payload::Text(t)) if t == want => break,
+                                            // The host may confirm before
+                                            // this side shows its SAS; what
+                                            // it sends then is held, as the
+                                            // Hold holds it after.
+                                            (FRAME_ACTION, Payload::Binary(b))
+                                                if early.len() < EARLY_FRAME_LIMIT =>
+                                            {
+                                                early.push(b)
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    Some(_) => {}
+                                }
+                            }
+                        }
+                    }
+                    return Ok(Won {
+                        network: self.strategy,
+                        room,
+                        peer,
+                        pairing,
+                        early,
+                    });
+                }
+                // A pick can only follow the host's key on one ordered
+                // channel, but holding the first few costs nothing and
+                // keeps that from being an assumption.
+                Some(RoomEvent::Message { peer, message })
+                    if message.action == PICK_ACTION && latched.as_ref() == Some(&peer) =>
+                {
+                    if let Payload::Text(t) = message.payload
+                        && early_picks.len() < 4
+                    {
+                        early_picks.push(t);
+                    }
                 }
                 Some(_) => {}
             }

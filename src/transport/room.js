@@ -818,6 +818,36 @@ async function joinVia(strategy, { topic, password, secret, role, iceServers, rt
     /** @type {string | null} Its commitment, if it sent one. */
     let theirCommitment = null
 
+    // A GUEST FOLLOWS THE HOST'S PICK, AND A COMMITMENT IS HOW IT KNOWS ONE
+    // IS COMING (docs/notes/pairing-race.md).
+    //
+    // Each side used to keep its own first network to finish, so when two
+    // finished within milliseconds the host could keep one and the guest the
+    // other: two SASes that disagree with no attacker anywhere. The host now
+    // names the network it kept (openRoom's `pick`), and a guest's attempt
+    // resolves only once that pick arrives on it, so the attempt Promise.any
+    // takes is the one the host is in.
+    //
+    // Waiting for a pick from a host that never sends one would cost every
+    // pairing with an older host a timeout, and that is why this waited a
+    // release. It no longer has to guess: picks and commitments shipped
+    // together, so a host that committed sends a pick, and one that sent a
+    // bare key is older and keeps today's first-winner rule. The pick can
+    // land while establishSession is still deriving, so the first few from
+    // the latched peer are kept until the session can check them. Only the
+    // latched peer's count, and a pick that does not match is dropped, never
+    // fatal: it can only come from someone holding this session.
+    const pickAction = room.makeAction('pick')
+    /** @type {string[]} */
+    const picks = []
+    /** @type {((pick: string) => void) | null} */
+    let onPick = null
+    pickAction.onMessage = (pick, { peerId: from }) => {
+      if (from !== latched || typeof pick !== 'string') return
+      if (onPick) onPick(pick)
+      else if (picks.length < 4) picks.push(pick)
+    }
+
     /** @param {string} id */
     const latch = id => {
       latched = id
@@ -875,8 +905,20 @@ async function joinVia(strategy, { topic, password, secret, role, iceServers, rt
           secret,
           role,
         })
+        if (role === 'guest' && theirCommitment !== null) {
+          // Until the host names this network, or another attempt wins and
+          // the abort above leaves this room. The abort listener stays on
+          // for exactly that, which is why it is removed only after.
+          await new Promise(done => {
+            onPick = pick => { if (pick === session.pick) done(undefined) }
+            for (const pick of picks.splice(0)) onPick(pick)
+            signal.addEventListener('abort', () => done(undefined), { once: true })
+          })
+          if (signal.aborted) return
+        }
         signal.removeEventListener('abort', onAbort)
         resolve({
+          pickAction,
           strategy: strategy.name,
           room,
           frameAction,
@@ -1062,20 +1104,21 @@ export async function openRoom({
 
   onStatus?.(`Paired over ${winner.strategy}`)
 
-  const { session, peerId, room, frameAction, setFrameHandler, deliver } = winner
+  const { session, peerId, room, frameAction, pickAction, setFrameHandler, deliver } = winner
 
   // The host says which network it kept, because nothing else does. Each side
-  // keeps its own first winner, so when two networks finish within a few
-  // milliseconds the host can keep one and the guest the other: two SASes
-  // that disagree with no attacker anywhere, and frames sent into a room the
-  // other side has left (docs/notes/pairing-race.md). A guest that has a pick
-  // to follow can keep every network that finishes until one arrives. Sent
-  // here, before the caller shows the SAS, and never by a guest, so the two
-  // ends cannot pick at each other. An older guest has no handler for it and
-  // Trystero keeps it unread, which is today's behaviour; a send that fails is
-  // the same as no pick, so it is not awaited and not an error.
+  // used to keep its own first winner, so when two networks finished within a
+  // few milliseconds the host could keep one and the guest the other: two
+  // SASes that disagree with no attacker anywhere, and frames sent into a room
+  // the other side has left (docs/notes/pairing-race.md). A guest paired with
+  // a host that committed keeps every network that finishes until this
+  // arrives on one (joinVia). Sent here, before the caller shows the SAS, and
+  // never by a guest, so the two ends cannot pick at each other. An older
+  // guest has no handler for it and Trystero keeps it unread, which is its
+  // first-winner behaviour; a send that fails leaves a new guest waiting until
+  // the pairing deadline, so it is not awaited here but is not nothing either.
   if (role === 'host') {
-    room.makeAction('pick').send(session.pick, { target: peerId }).catch(() => {})
+    pickAction.send(session.pick, { target: peerId }).catch(() => {})
   }
 
   /**
