@@ -71,13 +71,21 @@ jobs:
   # The regression net for the everyday case. `--no-bundle` stops short of the
   # installer: bundling is slow, needs signing identities on two of these three
   # OSes, and proves nothing about the code that the compile and link did not.
+  #
+  # macOS is left out on a pull request, here and in `ios` below. A macOS
+  # minute counts ten against the free plan's included minutes, and these two
+  # jobs were about 60% of the weighted total in September and October 2026,
+  # enough on their own to run the meter past its allowance. A push to main
+  # still builds both, so a Mac break surfaces one push after the merge rather
+  # than on release day, which is the property worth keeping
+  # (cli-binaries.yml's header gives the same reason for its own main trigger).
   desktop:
     name: desktop (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest","windows-latest"]') || fromJSON('["ubuntu-latest","windows-latest","macos-latest"]') }}
     steps:
       - uses: actions/checkout@v7
 
@@ -97,6 +105,7 @@ jobs:
   # iOS is compiled here and nowhere else -- there is no Mac on this project,
   # so without this job "does the iOS target still link" has no answer.
   ios:
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
