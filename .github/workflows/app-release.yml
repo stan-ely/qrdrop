@@ -344,8 +344,14 @@ jobs:
             # because zipalign rewriting the file would make it differ from
             # the build app-reproducible.yml and f-droid.org compare against.
             "$tools/zipalign" -c -P 16 4 "$apk" || { echo "$apk is not aligned; signing it would ship an APK that does not install." >&2; exit 1; }
+            # v2 alone, which is what Gradle signed and every released APK
+            # carries (app-v1.4.0's verifies with v2 and nothing else).
+            # apksigner's own default adds v3, which nothing here needs and
+            # which changes the signing block f-droid.org copies.
             "$tools/apksigner" sign --ks "$ks" --ks-key-alias "$KEY_ALIAS" \
               --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD \
+              --v1-signing-enabled false --v2-signing-enabled true \
+              --v3-signing-enabled false --v4-signing-enabled false \
               --out "apk-out/$(basename "$apk")" "$apk"
           done
           aab="aab-out/$(basename unsigned/*.aab)"
@@ -368,8 +374,13 @@ jobs:
           for apk in apk-out/*.apk; do
             echo "== $apk"
             "$tools/apksigner" verify --print-certs "$apk"
+            # Two spellings of one line: build-tools 35, which mise installed
+            # for the old job, prints "Signer #1 certificate SHA-256 digest:",
+            # and 37, which the runner image ships, "V2 Signer: certificate
+            # SHA-256 digest:". Matching only the first read an empty
+            # fingerprint here and would have failed every release.
             cert="$("$tools/apksigner" verify --print-certs "$apk" \
-              | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | fingerprint)"
+              | sed -n -E 's/^(Signer #1|V[0-9.]+ Signer:) certificate SHA-256 digest: //p' | head -1 | fingerprint)"
             if [ -z "$cert" ] || { [ -n "$want_cert" ] && [ "$cert" != "$want_cert" ]; }; then
               echo "$apk is signed by '$cert', not '$want_cert'." >&2
               exit 1
