@@ -33,6 +33,10 @@
  *    any. It is shown on the done screen, and nothing lands in Downloads.
  * 6. History holds those five, in a QRDROP_HISTORY_DIR of the suite's own,
  *    with no code, digest or message text anywhere in the file.
+ * 6b. A received .txt and .bat: both carry ZoneId=3, Open launches the .txt
+ *    (a new window titled with it), the .bat has no Open and received_open
+ *    refuses its id when called directly, and History's Show in folder opens
+ *    Explorer with the .txt selected. Windows the step did not start are left.
  * 7. With Settings' "Pair without internet" on, the app sends on each of its
  *    sessions, native and then the page's own, with a code that carries this
  *    machine's address, and the CLI pairs at that address rather than over a
@@ -309,6 +313,11 @@ async function appDeclines(page, tmp) {
     await toChoose(page)
     await page.evaluate(c => { location.hash = c }, code)
     await page.waitForSelector('#screen-verify:not([hidden])', { timeout: TIMEOUT })
+    // The CLI's question, not the app's screen, is what the answer waits
+    // for. Node's readline drops a line typed before a question is pending,
+    // and the app can reach its verify screen first: the y went nowhere and
+    // the sender waited out the whole timeout for one.
+    await peer.waitFor(/Do they match\?/)
     peer.say('y')
     await page.waitForSelector('#verify-status button:has-text("Decline")', { timeout: TIMEOUT })
     await page.click('#verify-status button:has-text("Decline")')
@@ -466,6 +475,166 @@ async function appHistory(page, dir) {
 }
 
 /**
+ * PowerShell, for the two things only the shell can see: windows that a
+ * launch opened, and what an Explorer window is showing.
+ *
+ * @param {string} script
+ */
+function powershell(script) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = ''
+    let err = ''
+    child.stdout.setEncoding('utf8').on('data', c => { out += c })
+    child.stderr.setEncoding('utf8').on('data', c => { err += c })
+    child.on('exit', code => code === 0 ? resolve(out.trim()) : reject(new Error(`powershell exited ${code}: ${err}`)))
+  })
+}
+
+/**
+ * Polls `probe` until it returns something, or fails after `ms`.
+ *
+ * @template T
+ * @param {() => Promise<T | null>} probe
+ * @param {string} what
+ * @param {number} [ms]
+ * @returns {Promise<T>}
+ */
+async function eventually(probe, what, ms = 15_000) {
+  const deadline = Date.now() + ms
+  for (;;) {
+    const hit = await probe()
+    if (hit !== null) return hit
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
+    await new Promise(resolve => setTimeout(resolve, 500))
+  }
+}
+
+/**
+ * A plain receive from the CLI into Downloads/qrdrop, through to the done
+ * screen. appReceives is the one that checks bytes and digests; this is for
+ * the steps that need a file to have arrived.
+ *
+ * @param {import('playwright').Page} page
+ * @param {string} source
+ */
+async function receiveFromCli(page, source) {
+  const peer = cli(['send', source, '--no-qr'], 'send:js')
+  try {
+    const [, code] = await peer.waitFor(/(qrdrop:[A-Za-z0-9_-]{43})/)
+    await toChoose(page)
+    await page.evaluate(c => { location.hash = c }, code)
+    await page.waitForSelector('#screen-verify:not([hidden])', { timeout: TIMEOUT })
+    if (await text(page, '#sas') !== await cliSas(peer)) throw new Error('SAS mismatch')
+    peer.say('y')
+    await page.waitForSelector('#verify-status button.primary:has-text("Accept")', { timeout: TIMEOUT })
+    await page.click('#verify-status button.primary')
+    const exit = await peer.exited
+    if (exit !== 0) throw new Error(`qrdrop send exited ${exit}`)
+    await page.waitForSelector('#screen-done:not([hidden])', { timeout: TIMEOUT })
+  } finally {
+    peer.child.kill()
+  }
+}
+
+/**
+ * What a received file can be done with afterwards (received.rs), on the
+ * real shell rather than a fixture, since what it touches is the shell:
+ *
+ * - every received file carries a Zone.Identifier stream with ZoneId=3, so
+ *   Windows treats it as downloaded;
+ * - Open on the done screen launches the file's default handler, seen as a
+ *   new window whose title names it;
+ * - a type whose handler would run it (.bat here, and harmless if it ever
+ *   ran) has no Open on the done screen, and received_open refuses its id
+ *   when a script calls it directly, which is the half that matters;
+ * - Show in folder on its History row opens Explorer on Downloads\qrdrop
+ *   with that file selected.
+ *
+ * A window this step did not start is never closed: Notepad opens a file as
+ * a tab in a window someone may already have open, and closing that would
+ * close their tabs too. Such a window is reported and left.
+ *
+ * @param {import('playwright').Page} page
+ * @param {string} tmp
+ */
+async function appOpensWhatItReceived(page, tmp) {
+  const folder = path.join(os.homedir(), 'Downloads', 'qrdrop')
+  const tag = randomBytes(4).toString('hex')
+  const doc = `qrdrop-e2e-open-${tag}.txt`
+  const script = `qrdrop-e2e-run-${tag}.bat`
+  fs.writeFileSync(path.join(tmp, doc), 'qrdrop e2e: opened from the done screen\r\n')
+  fs.writeFileSync(path.join(tmp, script), '@rem qrdrop e2e: this must never run\r\n')
+  const landed = [path.join(folder, doc), path.join(folder, script)]
+  /** @type {number[]} */
+  const started = []
+  try {
+    for (const file of landed) {
+      await receiveFromCli(page, path.join(tmp, path.basename(file)))
+      const zone = fs.readFileSync(`${file}:Zone.Identifier`, 'utf8')
+      if (!/ZoneId=3/.test(zone)) throw new Error(`${path.basename(file)} carries no internet zone: ${JSON.stringify(zone)}`)
+
+      if (file.endsWith('.txt')) {
+        await page.waitForSelector('#btn-reveal', { timeout: TIMEOUT })
+        const before = Date.now()
+        await page.click('#btn-open')
+        const opened = await eventually(async () => {
+          const json = await powershell(
+            `Get-Process | Where-Object { $_.MainWindowTitle -like '*${doc}*' } | Select-Object Id, ProcessName, MainWindowTitle, @{n='Started';e={[DateTimeOffset]::new($_.StartTime).ToUnixTimeMilliseconds()}} | ConvertTo-Json -Compress`,
+          )
+          return json ? [JSON.parse(json)].flat()[0] : null
+        }, `a window showing ${doc}`)
+        log(`Open launched ${opened.ProcessName}: "${opened.MainWindowTitle}"`)
+        if (opened.Started >= before - 1000) started.push(opened.Id)
+        else log(`left ${opened.ProcessName} open: it was already running before the click`)
+        const toast = await page.$eval('.toast', el => el.textContent ?? '').catch(() => '')
+        if (toast.trim()) throw new Error(`Open toasted: ${toast}`)
+      } else {
+        if (await page.$('#btn-open')) throw new Error(`the done screen offers Open for ${script}`)
+        await page.waitForSelector('#btn-reveal', { timeout: TIMEOUT })
+        const refused = await page.evaluate(async () => {
+          const el = /** @type {any} */ (document.querySelector('qr-drop'))
+          const id = el._state.savedFile?.id
+          if (!id) return 'no saved file id'
+          try {
+            await /** @type {any} */ (window).__TAURI_INTERNALS__.invoke('received_open', { id })
+            return null
+          } catch (error) {
+            return String(error)
+          }
+        })
+        if (refused === null) throw new Error(`received_open opened ${script} when asked directly`)
+        if (refused === 'no saved file id') throw new Error('the done screen state holds no saved file')
+        log(`received_open refused ${script}: ${refused}`)
+      }
+    }
+
+    await toChoose(page)
+    await page.click('#nav-history')
+    const row = `#app-page .entry:has(.entry-name:text-is("${doc}"))`
+    await page.waitForSelector(row, { timeout: TIMEOUT })
+    if (await page.$(`#app-page .entry:has(.entry-name:text-is("${script}")) button:has-text("Open")`)) {
+      throw new Error(`History offers Open for ${script}`)
+    }
+    await page.click(`${row} button:has-text("Show in folder")`)
+    // Shell.Application's windows are Explorer's, each with the folder it
+    // shows and what is selected in it; the one that names our file is ours.
+    const shown = await eventually(async () => {
+      const out = await powershell(
+        `$s = New-Object -ComObject Shell.Application; foreach ($w in $s.Windows()) { try { $f = $w.Document.Folder.Self.Path; $sel = @($w.Document.SelectedItems() | ForEach-Object { $_.Name }); if ($f -eq '${folder}' -and $sel -contains '${doc}') { $w.Quit(); 'closed' } } catch {} }`,
+      )
+      return out.includes('closed') ? out : null
+    }, `Explorer on ${folder} with ${doc} selected`)
+    log('Show in folder opened Explorer on the qrdrop folder, with the file selected:', shown)
+    await page.click('#nav-back')
+    console.log('\nPASS  app(native) received files  marked ZoneId=3, Open launches, .bat refused in Rust, Show in folder selects')
+  } finally {
+    for (const id of started) await powershell(`Stop-Process -Id ${id} -ErrorAction SilentlyContinue`).catch(() => {})
+    for (const file of landed) fs.rmSync(file, { force: true })
+  }
+}
+
+/**
  * The app sends with "Pair without internet" on (app/src/offline.js's key),
  * on the native session or, with `native` false, the page's own: the
  * localStorage override switches the session for the reload toChoose does.
@@ -579,6 +748,7 @@ async function main() {
     await appSendsText(page, tmp)
     await appReceivesText(page)
     await appHistory(page, historyDir)
+    await appOpensWhatItReceived(page, tmp)
     await appSendsOffline(page, tmp, { native: true })
     await appSendsOffline(page, tmp, { native: false })
     if (errors.length) throw new Error('page errors:\n' + errors.join('\n'))
