@@ -50,7 +50,8 @@ pub use rendezvous::{
     nonce,
 };
 pub use transfer::{
-    ChunkRequest, Error, Event, FileOffer, PAUSE_AT, PAUSE_TIMEOUT, RESUME_AT, Session, UsageError,
+    ChunkRequest, Error, Event, FileOffer, PAUSE_AT, PAUSE_TIMEOUT, PENDING_LIMIT, RESUME_AT, Session,
+    UsageError,
     chunk_count,
 };
 

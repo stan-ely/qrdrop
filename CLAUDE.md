@@ -1969,6 +1969,13 @@ cannot forge one. It degrades cleanly in both directions: a sender too old to ac
 receiver too old to send it simply never does. `test/backpressure.test.mjs` pins the
 bounded backlog under a deliberately slow sink and both old-peer paths.
 
+**A sender that ignores the pause is stopped at `PENDING_LIMIT` (16 × `PAUSE_AT`), in
+`receiver.js` and `qrdrop-protocol`'s `transfer.rs` alike.** Without it the pause was a
+request and the backlog was bounded only by the peer's good manners. The ceiling is far
+past anything a sender that honours `pause` reaches, and every one since npm 0.4.0 does,
+so it fails nobody real. Do not lower it toward `PAUSE_AT`: the pause is one control
+frame behind the data, and a sender has a channel's worth in flight when it lands.
+
 ## Code style
 
 The house style is distinctive and worth matching before writing anything: two-space

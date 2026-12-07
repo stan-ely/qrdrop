@@ -54,6 +54,12 @@ pub const RESUME_AT: u64 = 1024 * 1024;
 /// forever. Generous, because a phone writing to slow storage can hold a
 /// transfer for many seconds at a stretch.
 pub const PAUSE_TIMEOUT: Duration = Duration::from_secs(120);
+/// The pause is a request, and a peer that ignores it would grow this side's
+/// backlog without limit. Past this the receive fails. Sixteen times
+/// [`PAUSE_AT`] for the overshoot of an honest sender, which keeps sending
+/// whatever was in flight when the pause reached it; receiver.js's
+/// `PENDING_LIMIT` is the same number for the same reason.
+pub const PENDING_LIMIT: u64 = 16 * PAUSE_AT;
 
 /// `max(1, ceil(size / CHUNK_SIZE))`: an empty file is one empty chunk.
 pub fn chunk_count(size: u64) -> u64 {
@@ -172,6 +178,8 @@ pub enum Error {
     PeerRefused(String),
     PeerCouldNotComplete(String),
     PauseTimeout,
+    /// The peer went past [`PENDING_LIMIT`], having been asked to pause.
+    PeerIgnoredPause,
     PeerDisconnected,
     /// The sink could not be opened, in the driver's words. A failure, never
     /// a dismissal: a dismissed dialog is [`Session::decline`].
@@ -204,6 +212,9 @@ impl fmt::Display for Error {
                 write!(f, "Peer could not complete the transfer: {}", crate::printable(m))
             }
             Error::PauseTimeout => f.write_str("Peer paused the transfer and never resumed"),
+            Error::PeerIgnoredPause => {
+                f.write_str("The other device kept sending after being asked to pause")
+            }
             Error::PeerDisconnected => f.write_str(crate::PEER_DISCONNECTED),
             Error::Sink(m) => f.write_str(m),
             Error::SourceChanged => f.write_str("The file changed while it was being sent"),
@@ -438,6 +449,12 @@ impl Session {
     /// The peer filter and the early-frame hold are the room's job, before it.
     pub fn handle_frame(&mut self, frame: &[u8], now: Instant) {
         if self.halted {
+            return;
+        }
+        // Everything counted came from the paired peer: a stranger's frames
+        // are filtered by peer id before they reach a session.
+        if self.pending + self.queued > PENDING_LIMIT {
+            self.fail(Error::PeerIgnoredPause, true);
             return;
         }
         if matches!(self.incoming, Incoming::Closing { .. }) {

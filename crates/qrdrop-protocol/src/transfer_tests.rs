@@ -979,6 +979,48 @@ fn frames_queued_in_front_of_the_receiver_count_toward_the_pause() {
 }
 
 #[test]
+fn a_backlog_past_the_ceiling_fails_the_receive_and_tells_the_peer() {
+    // The test below is an old sender under the ceiling. Past it, the
+    // receiver gives up instead of holding the file in memory. The queue in
+    // front of it stands in for a sender that went on regardless.
+    let size = 2 * 1024 * 1024;
+    let (h, g) = pair();
+    let (mut host, mut guest) = (Side::new(h), Side::new(g));
+    host.s.send_file(offer("flood.bin", size)).unwrap();
+    host.file = bytes(size);
+    let now = Instant::now();
+    let mut held = vec![];
+    let mut chunks = 0;
+    run(&mut host, &mut guest, now, |d, f| {
+        if d == Dir::HostToGuest && f[0] == TYPE_CHUNK {
+            chunks += 1;
+            if chunks > 1 {
+                held.push(f);
+                return vec![];
+            }
+        }
+        if d == Dir::HostToGuest && chunks > 1 {
+            return vec![];
+        }
+        vec![f]
+    });
+    assert!(guest.s.busy());
+    let _ = std::iter::from_fn(|| guest.s.poll_transmit()).count();
+
+    guest.s.set_queued(PENDING_LIMIT + 1);
+    guest.s.handle_frame(&held[0], now);
+    assert_eq!(guest.s.failure(), Some(&Error::PeerIgnoredPause));
+    let told = std::iter::from_fn(|| guest.s.poll_transmit()).count();
+    guest.step(now);
+    assert!(guest.has(|e| matches!(e, Event::AbortSink)), "the partial file is dropped");
+    assert_eq!(told, 2, "the pause, then the error that tells the peer why");
+    assert_eq!(
+        Error::PeerIgnoredPause.to_string(),
+        "The other device kept sending after being asked to pause"
+    );
+}
+
+#[test]
 fn a_sender_that_ignores_pause_still_completes_unbounded() {
     // An old JS sender drops 'pause' as an unknown type and keeps going.
     // Stood in for by never delivering the pause (guest index 1, after its

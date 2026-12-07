@@ -341,6 +341,27 @@ test('an old sender that ignores pause still completes, unbounded', async () => 
   assert.equal(done.length, 1)
 })
 
+test('a sender that keeps ignoring pause is stopped at the ceiling, and told why', async () => {
+  // Past 16 times PAUSE_AT the receiver gives up rather than holding the file
+  // in memory. Every sender since npm 0.4.0 honours pause, so the test above,
+  // which stays under the ceiling, is the old-peer case; this one is a peer
+  // that ignores the request on purpose.
+  const sessions = await pairedSessions()
+  const payload = randomBytes(16 * PAUSE_AT + 4 * 1024 * 1024)
+  const sink = gatedSink()
+
+  const { result, errors, guestRx } = startTransfer({
+    payload, sink, sessions,
+    filter: stripFlowControl(sessions.guest.sendKey, () => {}),
+  })
+
+  for (let i = 0; i < 500 && errors.length === 0; i++) await delay(20)
+  assert.match(String(errors[0]), /kept sending after being asked to pause/)
+  assert.ok(guestRx.pending <= 16 * PAUSE_AT, `backlog ${guestRx.pending} past the ceiling`)
+  sink.release()
+  await assert.rejects(result, 'the sender is told, rather than left waiting for a done')
+})
+
 test('an old receiver that never sends pause still completes', async () => {
   // Same wire behaviour from the sender's side -- no actionable pause -- but the
   // sink is released early here, so the point is narrower: a sender running

@@ -79,6 +79,16 @@ const SENDER_REPLIES = ['accept', 'decline', 'done', 'error']
 const PAUSE_AT = 4 * 1024 * 1024
 const RESUME_AT = 1 * 1024 * 1024
 
+// The bound above is a request, and a sender that ignores it used to grow this
+// side's memory without limit, a file's worth of closures in the queue. So past
+// PENDING_LIMIT the transfer fails. Sixteen times PAUSE_AT, because a sender
+// that honours the pause still overshoots by whatever was in flight when it
+// arrived: a round trip's worth of bytes plus the channel's buffer, single-
+// digit megabytes on a fast LAN. Every sender since npm 0.4.0, which is older
+// than the first app release, honours it, so the one peer this fails is one
+// that ignores it on purpose.
+const PENDING_LIMIT = 16 * PAUSE_AT
+
 /**
  * @param {object} args
  * @param {Channel} args.channel
@@ -487,12 +497,25 @@ export function createReceiver({
    * @returns {Promise<boolean>}
    */
   function handleFrame(bytes) {
+    // A stopped receiver processes nothing (processFrame returns at once), so
+    // queueing a frame behind the others would only pin its bytes until the
+    // chain reached it. That is the backlog the limit below exists to end.
+    if (halted) return Promise.resolve(true)
+
     // Counted here, synchronously, because here is where the backlog forms:
     // every call appends one closure to `queue` and returns, whether or not
     // the frame before it has been written yet. considerPause() therefore sees
     // the true depth of the chain, not the depth as of the last frame drained.
     pending += bytes.length
     considerPause()
+    if (pending > PENDING_LIMIT) {
+      pending -= bytes.length
+      // Unauthenticated bytes count toward this too, which is right: a
+      // stranger's frames are filtered by peer id before they get here, so
+      // everything counted came from the paired peer.
+      void abortActive(new Error('The other device kept sending after being asked to pause'))
+      return Promise.resolve(true)
+    }
 
     const next = queue.then(async () => {
       const before = dropped
