@@ -11,7 +11,7 @@ with the version and the date at the moment the version is decided, and stops
 if there is no such heading — the notes are written before the tag, never
 generated from commit subjects afterwards.
 
-## Unreleased
+## 1.5.0 -- 2026-12-07
 
 **Security: someone who had seen the code could make the four symbols match.** The four
 symbols both devices show are what proves nobody is sitting between them, and that
