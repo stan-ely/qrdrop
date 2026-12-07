@@ -86,6 +86,23 @@ self.addEventListener('fetch', event => {
  */
 async function receiveShare(request) {
   const home = new URL('./', self.registration.scope)
+
+  // A share comes from the OS, never from another web page, but this handler
+  // answers any POST to its URL, so any site could submit a form here and
+  // land its visitor on a send of a file the site chose. Sec-Fetch-Site would
+  // be the clean test and is not visible from a worker: Chromium adds it
+  // after the worker has had the request (measured, Chromium 153), while
+  // Origin is there, and carries the other site's. So a foreign origin is
+  // refused. `null` is not, though a sandboxed frame's form sends it, because
+  // what an OS share carries has not been measured on a device, and refusing
+  // it there would make sharing into the site do nothing at all. The cost of
+  // what is left is small: the visitor is on a send screen with a file they
+  // did not pick, and nothing leaves before they pair and confirm the SAS.
+  const origin = request.headers.get('origin')
+  if (origin && origin !== 'null' && origin !== self.location.origin) {
+    return Response.redirect(home.href, 303)
+  }
+
   try {
     const form = await request.formData()
     const file = form.get('file')

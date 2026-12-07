@@ -964,6 +964,13 @@ build stamp says otherwise — for an app about authenticating the other end, tw
 devices silently running different framings is the one failure nobody could debug
 from a screenshot. A transfer needs a network by definition anyway.
 
+**The share handler refuses a POST whose `Origin` is another site's, and lets `null`
+through.** Any page can submit a form to `share`, which would land its visitor on a send
+of a file the page chose. `Sec-Fetch-Site` is not visible to the worker (measured,
+Chromium 153: it is added after the worker has the request), `Origin` is. A sandboxed
+frame's form sends `null`, and so may an OS share, which has not been measured on a
+device; refusing `null` before it has been risks a share sheet that does nothing.
+
 Registration is **relative** (`register('sw.js', { scope: './' })`), so stable at
 `/` and edge at `/edge/` each get their own worker for their own tree. An
 absolute `/sw.js` would have the stable worker claim `/edge/` too, and whichever
