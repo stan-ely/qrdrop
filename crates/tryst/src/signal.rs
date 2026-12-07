@@ -579,25 +579,29 @@ impl Signaller {
         }
     }
 
-    /// A tracker relayed `peer`'s answer to our pooled offer `conn`.
+    /// A tracker relayed `peer`'s answer to our pooled offer `conn`. Returns
+    /// whether the answer was taken, which is what spends the offer: one that
+    /// does not decrypt is a stranger's and must leave the offer in the pool
+    /// for the peer it was meant for.
     pub fn tracker_answer(
         &mut self,
         peer: &str,
         conn: ConnId,
         answer: &str,
         c: &mut impl Connector,
-    ) {
+    ) -> bool {
         if self.left || peer == self.self_id || !self.admits(peer) {
-            return;
+            return false;
         }
         let Some(plain) = self.cipher.decrypt(answer) else {
             self.outputs.push_back(Output::WrongPassword {
                 peer: peer.to_owned(),
             });
-            return;
+            return false;
         };
         self.conns.insert(conn, Some(peer.to_owned()));
         c.accept_answer(conn, &plain);
+        true
     }
 
     fn is_connected(&self, peer: &str) -> bool {

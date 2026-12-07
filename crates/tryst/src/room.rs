@@ -32,8 +32,9 @@ const PONG: &str = "@_pong";
 /// reports the same way.
 pub const WRONG_PASSWORD: &str = "incorrect password for overlapping room";
 
-/// What a [`Room`] needs to know about itself.
-#[derive(Clone, Debug)]
+/// What a [`Room`] needs to know about itself. `Debug` leaves the password
+/// out, as [`JoinConfig`](crate::join::JoinConfig)'s does and for its reason.
+#[derive(Clone)]
 pub struct RoomConfig {
     /// The Trystero `appId`, which names the application on the wire.
     pub app_id: String,
@@ -44,6 +45,17 @@ pub struct RoomConfig {
     pub password: String,
     /// This side's peer ID, as the other peers know it.
     pub self_id: String,
+}
+
+impl std::fmt::Debug for RoomConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RoomConfig")
+            .field("app_id", &self.app_id)
+            .field("room_id", &self.room_id)
+            .field("password", &"..")
+            .field("self_id", &self.self_id)
+            .finish()
+    }
 }
 
 /// Something that happened in a [`Room`], in the order it happened.

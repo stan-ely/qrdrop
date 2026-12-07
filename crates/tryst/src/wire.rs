@@ -174,10 +174,22 @@ pub struct Message {
 /// otherwise hold memory for as long as the connection lives. A message over
 /// `max_bytes` is dropped whole, and so is one whose JSON does not parse --
 /// the JS throws there, inside a data handler, which drops it too.
+///
+/// One message's bound is not a bound on the peer, because the key is the
+/// action name and a 16-bit nonce, both the sender's to choose: a peer could
+/// open thousands of messages, fill each to just under `max_bytes`, and never
+/// finish one. So there are two more. At most [`MAX_PENDING_MESSAGES`] may be
+/// open at once, and a chunk opening one more is dropped; and the bytes held
+/// across all of them stay under `max_total`, past which the message that
+/// would cross it is dropped whole, as an oversized one is. Dropping the
+/// newcomer is right here, unlike a listener's handshakes, because nothing a
+/// peer sends can take another peer's slot: this reassembler is one peer's.
 #[derive(Debug)]
 pub struct Reassembler {
     pending: HashMap<(String, u16), Pending>,
     max_bytes: usize,
+    max_total: usize,
+    held: usize,
 }
 
 #[derive(Debug, Default)]
@@ -191,39 +203,67 @@ struct Pending {
 /// Trystero peer sends in practice, and far under what would hurt a phone.
 pub const DEFAULT_MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
+/// The default bound on the bytes held across every open message of one
+/// peer: two messages at the per-message bound. A Trystero sender finishes
+/// one message before the next on the same action, so more than a couple open
+/// at full size is not something a real peer does.
+pub const DEFAULT_MAX_HELD_BYTES: usize = 2 * DEFAULT_MAX_MESSAGE_BYTES;
+
+/// The most messages one peer may have open at once. Every action qrdrop and
+/// Trystero use sends a message in one chunk or finishes it before the next,
+/// so this is far past anything real and far under the 2^16 nonces times any
+/// number of action names that are otherwise the sender's to pick.
+pub const MAX_PENDING_MESSAGES: usize = 64;
+
 impl Default for Reassembler {
     fn default() -> Self {
-        Self::new(DEFAULT_MAX_MESSAGE_BYTES)
+        Self::with_limits(DEFAULT_MAX_MESSAGE_BYTES, DEFAULT_MAX_HELD_BYTES)
     }
 }
 
 impl Reassembler {
-    /// A reassembler that drops any message over `max_bytes`.
+    /// A reassembler that drops any message over `max_bytes`, and holds at
+    /// most twice that across every open message.
     pub fn new(max_bytes: usize) -> Self {
+        Self::with_limits(max_bytes, max_bytes.saturating_mul(2))
+    }
+
+    /// A reassembler that drops any message over `max_bytes`, and any that
+    /// would take the bytes held across every open message past `max_total`.
+    pub fn with_limits(max_bytes: usize, max_total: usize) -> Self {
         Reassembler {
             pending: HashMap::new(),
             max_bytes,
+            max_total,
+            held: 0,
         }
     }
 
     /// Feed one chunk. Returns the message its last chunk completes.
     pub fn push(&mut self, chunk: &Chunk<'_>) -> Option<Message> {
         let key = (chunk.action.clone(), chunk.nonce);
+        if !self.pending.contains_key(&key) && self.pending.len() >= MAX_PENDING_MESSAGES {
+            return None;
+        }
         let p = self.pending.entry(key.clone()).or_default();
         if chunk.meta {
             p.meta = serde_json::from_slice(chunk.payload).ok();
         } else if !p.over {
-            if p.chunks.len() + chunk.payload.len() > self.max_bytes {
+            let n = chunk.payload.len();
+            if p.chunks.len() + n > self.max_bytes || self.held + n > self.max_total {
                 p.over = true;
+                self.held -= p.chunks.len();
                 p.chunks = Vec::new();
             } else {
                 p.chunks.extend_from_slice(chunk.payload);
+                self.held += n;
             }
         }
         if !chunk.last {
             return None;
         }
         let p = self.pending.remove(&key)?;
+        self.held -= p.chunks.len();
         if p.over {
             return None;
         }
@@ -245,6 +285,11 @@ impl Reassembler {
     /// Messages still waiting for their last chunk.
     pub fn pending(&self) -> usize {
         self.pending.len()
+    }
+
+    /// Bytes held across every message still waiting for its last chunk.
+    pub fn held(&self) -> usize {
+        self.held
     }
 }
 

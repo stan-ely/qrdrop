@@ -55,7 +55,12 @@ const TRACKER_DEDUPE: Duration = Duration::from_secs(4);
 const TRACKER_NUDGE_GAP: Duration = Duration::from_secs(2);
 
 /// What [`join`] needs to find a room and connect to its peers.
-#[derive(Clone, Debug)]
+///
+/// `Debug` is written out by hand so that it never prints the password, which
+/// in qrdrop is derived from the code and opens every signal in the room. A
+/// config in a log line, a panic message or a `{:?}` in a bug report would
+/// otherwise hand it to whoever reads that.
+#[derive(Clone)]
 pub struct JoinConfig {
     /// Which signalling wire to use.
     pub strategy: Strategy,
@@ -86,6 +91,25 @@ pub struct JoinConfig {
     pub join_timeout: Duration,
     /// How each relay's redials are paced.
     pub backoff: Backoff,
+}
+
+impl std::fmt::Debug for JoinConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JoinConfig")
+            .field("strategy", &self.strategy)
+            .field("app_id", &self.app_id)
+            .field("room_id", &self.room_id)
+            .field("password", &"..")
+            .field("relays", &self.relays)
+            .field("stun", &self.stun)
+            .field("turn", &self.turn)
+            .field("relay_only", &self.relay_only)
+            .field("bind", &self.bind)
+            .field("self_id", &self.self_id)
+            .field("join_timeout", &self.join_timeout)
+            .field("backoff", &self.backoff)
+            .finish()
+    }
 }
 
 impl JoinConfig {
@@ -1142,9 +1166,17 @@ impl State {
         } else if let Some(answer) = answer
             && let Some(k) = self.outstanding.iter().position(|o| o.id == offer_id)
         {
-            let o = self.outstanding.swap_remove(k);
-            self.signaller
-                .tracker_answer(peer, o.conn, answer, &mut self.rtc);
+            // Spent only once the answer decrypts. The offer id travels in
+            // the clear to everyone in the swarm, so taking the offer out of
+            // the pool first let anyone there answer it with garbage, and the
+            // real peer's answer then found no offer to land on.
+            let conn = self.outstanding[k].conn;
+            if self
+                .signaller
+                .tracker_answer(peer, conn, answer, &mut self.rtc)
+            {
+                self.outstanding.swap_remove(k);
+            }
         }
     }
 

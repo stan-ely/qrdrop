@@ -1017,3 +1017,93 @@ fn only_stops_answering_everyone_but_the_peer() {
     s.handle_topic(0, &root, &announce("real"), now + Duration::from_secs(1), &mut c);
     offer_to(&mut s, "real");
 }
+
+/// Every chunk of `n` bytes on `action`/`nonce` but the last, which a peer
+/// that means to hold memory never sends.
+fn open_message(action: &str, nonce: u16, n: usize) -> Vec<Vec<u8>> {
+    let mut chunks =
+        crate::wire::encode_action(action, nonce, &Payload::Binary(vec![7; n]), None).unwrap();
+    chunks.pop();
+    chunks
+}
+
+#[test]
+fn a_peer_cannot_hold_more_than_the_reassemblers_bounds() {
+    use crate::wire::{MAX_PENDING_MESSAGES, Reassembler};
+
+    // Open messages: past the cap a new one is not even started, and one
+    // already open still finishes.
+    let mut r = Reassembler::default();
+    for nonce in 0..(MAX_PENDING_MESSAGES as u16 + 10) {
+        for c in open_message("x", nonce, 20_000) {
+            assert!(r.push(&decode_chunk(&c).unwrap()).is_none());
+        }
+    }
+    assert_eq!(r.pending(), MAX_PENDING_MESSAGES);
+    let whole = crate::wire::encode_action("x", 0, &Payload::Binary(vec![7; 20_000]), None)
+        .unwrap();
+    let last = decode_chunk(whole.last().unwrap()).unwrap();
+    assert!(r.push(&last).is_some(), "an open message still completes");
+    assert_eq!(r.pending(), MAX_PENDING_MESSAGES - 1);
+
+    // Held bytes: each message under its own bound, together over the total.
+    // The one that would cross it is dropped whole and gives its bytes back.
+    let mut r = Reassembler::with_limits(100_000, 150_000);
+    for c in open_message("a", 0, 90_000) {
+        r.push(&decode_chunk(&c).unwrap());
+    }
+    let held = r.held();
+    assert!(held > 0 && held <= 90_000);
+    let b = crate::wire::encode_action("b", 0, &Payload::Binary(vec![7; 90_000]), None).unwrap();
+    let mut done = None;
+    for c in &b {
+        done = done.or(r.push(&decode_chunk(c).unwrap()));
+    }
+    assert!(done.is_none(), "the message that crosses the total is dropped");
+    assert_eq!(r.held(), held, "and holds nothing once dropped");
+    assert_eq!(r.pending(), 1);
+
+    // And nothing is lost on the way to a real message.
+    let c = crate::wire::encode_action("c", 0, &Payload::Binary(vec![9; 40_000]), None).unwrap();
+    let mut done = None;
+    for chunk in &c {
+        done = done.or(r.push(&decode_chunk(chunk).unwrap()));
+    }
+    assert_eq!(done.unwrap().payload, Payload::Binary(vec![9; 40_000]));
+    assert_eq!(r.held(), held);
+}
+
+#[test]
+fn an_answer_that_does_not_decrypt_leaves_the_pooled_offer_for_the_real_peer() {
+    // The offer id is in the clear for the whole swarm, so a garbage answer
+    // naming it must not spend the offer; join.rs takes it out of the pool
+    // only when this says the answer was taken.
+    let mut s = Signaller::new(Strategy::Torrent, "qrdrop", "room", "pw", "AAAA");
+    let mut c = Fake::default();
+    let cipher = SignalCipher::new("pw", "qrdrop", "room");
+    let stranger = SignalCipher::new("not the code", "qrdrop", "room");
+    let (conn, _) = s.pooled_offer(&mut c).unwrap();
+    assert!(!s.tracker_answer("mmmm", conn, &stranger.encrypt("v=0 x"), &mut c));
+    assert!(c.accepted.is_empty());
+    assert!(s.tracker_answer("zzzz", conn, &cipher.encrypt("v=0 a"), &mut c));
+    assert_eq!(c.accepted, vec![(conn, "v=0 a".to_owned())]);
+}
+
+#[test]
+fn a_config_in_a_debug_string_does_not_carry_the_password() {
+    let cfg = crate::join::JoinConfig::new(
+        crate::signal::Strategy::Nostr,
+        "qrdrop",
+        "room",
+        "derived-from-the-code",
+        &["wss://relay.example"],
+    );
+    assert!(!format!("{cfg:?}").contains("derived-from-the-code"));
+    let room = RoomConfig {
+        app_id: "qrdrop".into(),
+        room_id: "room".into(),
+        password: "derived-from-the-code".into(),
+        self_id: "AAAA".into(),
+    };
+    assert!(!format!("{room:?}").contains("derived-from-the-code"));
+}
