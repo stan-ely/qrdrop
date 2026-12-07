@@ -46,7 +46,12 @@ import { pathDescription, LAN_PATH, QUIC_PATH } from '../../src/core/messages.js
  *   shell's LanPlatform has registered, and `prompts` where listening raises
  *   the OS's firewall prompt (lan.rs's MODE, 'prompt')
  *
- * @typedef {import('./history.js').Listed} Entry
+ * @typedef {import('../../src/web/events.js').TransferRecord & { saved?: SavedFile | null }} Entry
+ *   A History row as history_list returns it: history.js's Listed, spelled
+ *   out here rather than imported. This file is pure and the tests load it,
+ *   so an import from history.js took the root typecheck into
+ *   @tauri-apps/api, which exists only where app/node_modules does. That
+ *   passed here and failed in CI.
  */
 
 /** @typedef {(intent: string, payload?: any) => void} Dispatch */
