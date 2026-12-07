@@ -311,6 +311,17 @@ test('History lists what the store holds, in its order, with an empty state', ()
   assert.match(text(same), /Saved to Downloads\/qrdrop$/)
 })
 
+test('a History row says Received or Sent only of a transfer that completed', () => {
+  const row = (/** @type {Record<string, unknown>} */ over) => text(page(shellState({
+    page: 'history', history: { enabled: true, error: null, entries: [entry({ location: null, ...over })] },
+  }), () => {}))
+  const failed = row({ outcome: 'failed' })
+  assert.match(failed, /Incoming · 2.0 KB/)
+  assert.doesNotMatch(failed, /Received/)
+  assert.match(row({ direction: 'sent', outcome: 'declined' }), /Outgoing · 2.0 KB/)
+  assert.match(row({ direction: 'sent', outcome: 'sent' }), /Sent · 2.0 KB/)
+})
+
 test('a peer\'s filename in History is a text node, never markup', () => {
   const hostile = '<img src=x onerror=alert(1)>.pdf'
   const tree = page(shellState({ page: 'history', history: { enabled: true, error: null, entries: [entry({ name: hostile })] } }), () => {})

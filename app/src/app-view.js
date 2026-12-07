@@ -369,8 +369,12 @@ function historyEntry(entry, files, dispatch) {
   const ok = entry.outcome === 'sent' || entry.outcome === 'received' || entry.outcome === 'beamed'
   // A received name is the peer's, kept as it came: printable(), as view.js does.
   const title = entry.kind === 'text' ? 'Message' : entry.name != null ? printable(entry.name) : 'Unknown file'
+  // The direction is a past tense only when it happened. A receive that failed
+  // read "Received · 293 KB … Failed" on a phone, the first line claiming the
+  // file had arrived and the outcome under it saying it had not.
   const facts = [
-    entry.direction === 'sent' ? 'Sent' : entry.direction === 'received' ? 'Received' : null,
+    entry.direction === 'sent' ? (ok ? 'Sent' : 'Outgoing')
+      : entry.direction === 'received' ? (ok ? 'Received' : 'Incoming') : null,
     entry.size === null ? null : bytes(entry.size),
     routeLabel(entry.route),
     when(entry.date),
