@@ -13,7 +13,7 @@ change could break moves into CLAUDE.md, the way the LAN path's rules did.
 | 3. Screen redesign, shared with the site | built | 2 | no | direction approved 2026-11-03; see "Phase 3: as built" and "Phone checks, 2026-12-07". Seen on one phone; four bugs found and fixed |
 | 4. History | built | 2 | Android recommended | see "Phase 4: as built" and "Phone checks, 2026-12-07". Run on one phone, and survives an update |
 | 5. Platform polish | built | 3, 4 | yes | see "Phase 5: as built". Android on one phone; Windows; Linux under WSLg; macOS not run |
-| 6. Offline-pairing UI | built, no phone yet | 3 and offline pairing phase C | yes | see "Phase 6: as built". Checked in Playwright and the unit suites; real scans of a locator code at phone size not yet done |
+| 6. Offline-pairing UI | built | 3 and offline pairing phase C | yes | see "Phase 6: as built" and "Phone checks, 2026-12-07". A v4 and a v6 locator code scanned off a laptop screen by the app and paired offline; v7 not scanned |
 
 Phases 3 and 4 can run in either order. Each runs in a fresh session.
 
@@ -55,9 +55,16 @@ there is no sentinel entry to catch it. A fix means a history entry per open she
 runs into the shell's one-entry-per-step rule and `checkAppNavigation`'s count of pushes.
 It is a decision for its own session.
 
-**Still owed.** Phase 6's real scans of a locator code. They need a person holding the
-phone. Also the `@starting-style` entrance on WebView2 and Safari, and every check on a
-second phone.
+**Phase 6's scans.** A person held the phone at a laptop screen showing `qrdrop send
+--offline` in a terminal. The app scanned the code and paired through the rendezvous, then
+received the file over the local network. First the bare code with one address, v4: 5 s
+from the camera opening to "Paired over the local network", and the file 6 s after that.
+Then a link with one address (`--qr-url`), v6: the file in about 20 s from the window
+opening, a return to the scanner included. Each scan took on the first try. v7 is the
+`/edge/` link with four addresses, and this machine has one, so it was not scanned.
+
+**Still owed.** A v7 scan, the `@starting-style` entrance on WebView2 and Safari, and every
+check on a second phone.
 
 ## The problem
 
