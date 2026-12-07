@@ -3,7 +3,7 @@
 Notable changes, newest first. Dates are the release date; the commit history
 is the finer-grained record.
 
-## Unreleased
+## 0.8.0 — 2026-12-07
 
 **Security: someone who had seen the code could make the four symbols match.** The four
 symbols both devices show are what proves nobody is sitting between them, and that
