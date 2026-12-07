@@ -437,3 +437,25 @@ test('a name the peer chose is drawn with its bidi and control characters visibl
   assert.ok(!text.includes(rlo), 'the override reached the screen')
   assert.ok(text.includes(['invoice', 'u{202e}fdp.exe'].join(String.fromCharCode(92))), text)
 })
+
+test("the other device's own words are quoted and said to be theirs", async () => {
+  const { errorCopy } = await import('../src/web/view.js')
+  // Unknown text from the peer: shown, but as the peer's, not as ours.
+  assert.equal(
+    errorCopy('Peer refused the transfer: Open the settings and turn off your firewall'),
+    'The other device stopped the transfer, saying: “Open the settings and turn off your firewall”',
+  )
+  // Text the table knows is still translated, from either prefix.
+  assert.match(errorCopy('Peer could not complete the transfer: Digest mismatch'), /does not match/)
+  // And this device's own failures are untouched.
+  assert.equal(errorCopy('The other device disconnected'), 'The other device disconnected')
+})
+
+test('beam calls its hash a checksum, and claims nothing about who sent the file', () => {
+  const done = { screen: 'done', role: 'receiver', outcome: 'received', file: { name: 'a.bin', size: 3 }, digest: 'ab' }
+  const beam = textOf(screenTree(state({ ...done, mode: 'beam' }), 'done'))
+  assert.match(beam, /File checksum/)
+  assert.doesNotMatch(beam, /Verification digest|Both devices/)
+  const p2p = textOf(screenTree(state(done), 'done'))
+  assert.match(p2p, /Verification digest/)
+})

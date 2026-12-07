@@ -1561,16 +1561,24 @@ function done(state, dispatch) {
     // Only when there is one. A failed or declined transfer never computes a
     // digest, and an outcome screen offering to reveal "Verification digest"
     // that opens onto nothing reads as a second, smaller failure.
+    //
+    // Beam's is a different fact under the same field. It is the hash the
+    // code itself carried, checked against what arrived: proof the file is
+    // whole, and none of who sent it, since anyone can beam a file with a
+    // matching hash. "Verification digest" over that, beside a sentence about
+    // two devices agreeing, claimed an authentication beam does not have.
     state.digest ? h('details', {}, [
-      h('summary', {}, 'Verification digest'),
+      h('summary', {}, state.mode === 'beam' ? 'File checksum' : 'Verification digest'),
       h('div', { class: 'code-row' }, [
         h('code', { id: 'done-digest', class: 'code' }, state.digest),
         h('button', {
           class: 'btn small', type: 'button', onclick: () => dispatch('copy', 'digest'),
-          'aria-label': 'Copy the verification digest',
+          'aria-label': state.mode === 'beam' ? 'Copy the file checksum' : 'Copy the verification digest',
         }, copyLabel(state, 'digest')),
       ]),
-      h('p', { class: 'note' }, 'Both devices computed this independently from the file contents.'),
+      h('p', { class: 'note' }, state.mode === 'beam'
+        ? 'The file matched the checksum it was beamed with. That shows it arrived whole, not who sent it.'
+        : 'Both devices computed this independently from the file contents.'),
     ]) : null,
     ]),
     ],
@@ -1645,8 +1653,18 @@ export function errorCopy(message) {
   // sender.js prefixes the peer's own message before it ever gets here, so
   // one underlying failure arrives in two shapes depending which end is
   // reading it. Peeled once rather than duplicated down the table.
+  //
+  // What is left after the peel is the other device's text, and when the
+  // table below does not know it, it used to be shown as if this device had
+  // said it. The peer is authenticated, but what it says is still its own
+  // words, and a sentence on this screen with no attribution reads as this
+  // app's instruction. So an unknown one is quoted and said to be theirs.
   const peerPrefix = /^Peer (?:refused|could not complete) the transfer: /
-  if (peerPrefix.test(message)) return errorCopy(message.replace(peerPrefix, ''))
+  if (peerPrefix.test(message)) {
+    const theirs = message.replace(peerPrefix, '')
+    const copy = errorCopy(theirs)
+    return copy === theirs ? `The other device stopped the transfer, saying: “${theirs}”` : copy
+  }
 
   if (/^Out-of-order frame/.test(message)
     || message === 'Unexpected frame type'
