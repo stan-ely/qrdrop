@@ -114,15 +114,29 @@ pub struct ReceiveArgs {
 /// process exits. Cancelling deletes a partial file; leaving tells the other
 /// device now rather than when its connection times out -- measured in the
 /// JS, a sender went on for 11 s before it noticed.
+///
+/// And before there is a session, the pairing whose SAS is on screen. It used
+/// to hold only the session, which exists once the prompt is answered, so a
+/// Ctrl-C at the prompt dropped the room without a leave and the other device
+/// went on showing four symbols until its connection timed out.
 #[derive(Clone, Default)]
-pub struct Hooks(Arc<Mutex<Option<SessionHandle>>>);
+pub struct Hooks {
+    session: Arc<Mutex<Option<SessionHandle>>>,
+    pairing: Arc<Mutex<Option<Paired>>>,
+}
 
 impl Hooks {
     fn set(&self, h: SessionHandle) {
-        *self.0.lock().unwrap() = Some(h);
+        *self.session.lock().unwrap() = Some(h);
     }
     fn take(&self) -> Option<SessionHandle> {
-        self.0.lock().unwrap().take()
+        self.session.lock().unwrap().take()
+    }
+    fn hold_pairing(&self, p: Paired) {
+        *self.pairing.lock().unwrap() = Some(p);
+    }
+    fn take_pairing(&self) -> Option<Paired> {
+        self.pairing.lock().unwrap().take()
     }
 }
 
@@ -146,6 +160,9 @@ where
         _ = tokio::signal::ctrl_c() => {
             eprint!("\nCancelled.\n");
             let undo = async {
+                if let Some(p) = hooks.take_pairing() {
+                    p.reject().await;
+                }
                 if let Some(h) = hooks.take() {
                     h.cancel();
                     h.close().await;
@@ -228,6 +245,7 @@ async fn establish(
     strategy: &Option<String>,
     offline: Offline,
     prompter: &Prompter,
+    hooks: &Hooks,
 ) -> Result<Paired, Error> {
     // The question goes to stdout, so its colour is stdout's.
     let style = Style::stdout();
@@ -243,12 +261,18 @@ async fn establish(
     }
     cfg.on_status = Some(Arc::new(|text: &str| eprintln!("{text}")));
     let paired = open_room(cfg).await?;
-    let matched = prompter
-        .confirm(&format!(
-            "\nBoth devices should be showing:\n\n  {}\n\nDo they match?",
-            style.bold(&paired.sas().cli_line())
-        ))
-        .await;
+    let question = format!(
+        "\nBoth devices should be showing:\n\n  {}\n\nDo they match?",
+        style.bold(&paired.sas().cli_line())
+    );
+    // Held by the hooks while the question is open, so a Ctrl-C there leaves
+    // the room rather than dropping it.
+    hooks.hold_pairing(paired);
+    let matched = prompter.confirm(&question).await;
+    let Some(paired) = hooks.take_pairing() else {
+        // Ctrl-C took it and is leaving; the process is about to exit.
+        return Err(text::CODES_DID_NOT_MATCH.into());
+    };
     if !matched {
         paired.reject().await;
         return Err(text::CODES_DID_NOT_MATCH.into());
@@ -395,6 +419,7 @@ pub async fn send(a: SendArgs, hooks: Hooks) -> Result<i32, Error> {
         &a.strategy,
         offline,
         &prompter,
+        &hooks,
     )
     .await?;
     let (handle, mut events) = paired.confirm(Role::Host, session_options(a.lan)).await;
@@ -490,6 +515,7 @@ pub async fn receive(a: ReceiveArgs, hooks: Hooks) -> Result<i32, Error> {
         &a.strategy,
         offline,
         &prompter,
+        &hooks,
     )
     .await?;
     let (handle, mut events) = paired.confirm(Role::Guest, session_options(a.lan)).await;

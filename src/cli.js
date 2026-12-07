@@ -461,11 +461,21 @@ async function establish({ secret, role, relays, strategy, prompter, listener, d
     .map((emoji, i) => `${emoji} ${room.session.sasWords[i]}`)
     .join('   ')
 
+  // The room is open from here, and both ways out of the prompt below must
+  // leave it. Ctrl-C used to find nothing in interruptHooks, because the
+  // callers register the room only once this returns, so the process exited
+  // with the room joined and the other device learned of it only by timeout,
+  // still showing four symbols to a person who had already walked away. The
+  // callers add the same function again, which a Set ignores, and remove it.
+  interruptHooks.add(room.close)
   const matched = await prompter.confirm(
     `\nBoth devices should be showing:\n\n  ${style.bold(withWords)}\n\nDo they match?`,
   )
   if (!matched) {
-    room.close()
+    // Awaited, because the throw below ends the process: a leave that is
+    // still being sent when it exits is a leave the peer never gets.
+    interruptHooks.delete(room.close)
+    await room.close()
     throw new Error('Codes did not match -- refusing to continue. This could mean a third party is in the room.')
   }
 
