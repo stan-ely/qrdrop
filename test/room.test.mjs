@@ -26,6 +26,7 @@ import assert from 'node:assert/strict'
 import { openRoom } from '../src/transport/room.js'
 import { generateSecret, deriveTopic, derivePassword, encodeSecret, toBase64url } from '../src/core/secret.js'
 import { fakeNetwork } from './helpers/fake-network.mjs'
+import { MAX_FRAME_BYTES } from '../src/core/frame.js'
 
 /**
  * One full pairing over the fake network. Both halves have to be in flight at
@@ -262,6 +263,35 @@ test('frames the paired peer sends before onFrame is registered are delivered, i
   await new Promise(resolve => setTimeout(resolve, 0))
 
   assert.deepEqual(seen, [0, 1, 2], 'nothing the paired peer sent early is lost or reordered')
+
+  host.close()
+  guest.close()
+})
+
+test('an early frame past the frame bound is held as just enough of itself to be refused', async () => {
+  // Sixteen held frames used to mean sixteen buffers of whatever size the
+  // peer chose, since the transport reassembles a message of any length. Each
+  // is now cut to one byte over MAX_FRAME_BYTES, which open() refuses on
+  // length exactly as it would have refused the whole one.
+  const secret = generateSecret()
+  const [topic, password] = await Promise.all([deriveTopic(secret), derivePassword(secret)])
+  const { strategy } = fakeNetwork()
+  const { host, guest } = await pair(strategy, { topic, password, secret })
+
+  const big = new Uint8Array(MAX_FRAME_BYTES * 4).fill(5)
+  for (let i = 0; i < 20; i++) await guest.channel.send(big)
+  await guest.channel.send(new Uint8Array([1]))
+  await new Promise(resolve => setTimeout(resolve, 0))
+
+  /** @type {number[]} */
+  const lengths = []
+  host.onFrame(bytes => lengths.push(bytes.length))
+  assert.deepEqual(lengths, Array(16).fill(MAX_FRAME_BYTES + 1), 'sixteen held, each cut to one byte over')
+
+  // Once a handler is registered nothing is cut: frames go straight to it.
+  await guest.channel.send(big)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(lengths.at(-1), big.length)
 
   host.close()
   guest.close()

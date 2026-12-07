@@ -54,6 +54,7 @@ import { createChannel, createLanChannel, createSwitchableChannel } from './chan
 import { createReconnectGate } from './reconnect.js'
 import { commitment, createEphemeralKeypair, exportPublicKey, establishSession } from '../core/session.js'
 import { fromBase64url, toBase64url } from '../core/secret.js'
+import { MAX_FRAME_BYTES } from '../core/frame.js'
 
 const APP_ID = 'qrdrop'
 const DEFAULT_TIMEOUT_MS = 60_000
@@ -69,7 +70,7 @@ const reconnectGate = createReconnectGate({
 // registered onFrame() -- see frameAction.onMessage in joinVia. A legitimate
 // peer sends two at most before it hears back; this is headroom, and the bound
 // on what a paired peer can make a waiting room hold (at most 16 frames of
-// MAX_FRAME_BYTES each).
+// MAX_FRAME_BYTES each, which deliver() enforces rather than assumes).
 const EARLY_FRAME_LIMIT = 16
 
 /**
@@ -761,7 +762,17 @@ async function joinVia(strategy, { topic, password, secret, role, iceServers, rt
     // and a manifest before hearing back, so the limit is unreachable by one;
     // past it frames are dropped, which surfaces as that same out-of-order
     // failure in the offending session and nowhere else.
-    if (early.length < EARLY_FRAME_LIMIT) early.push(bytes)
+    //
+    // And bounded in bytes, not only in count. Trystero reassembles a message
+    // of any size before handing it over, so sixteen frames used to mean
+    // sixteen buffers of whatever the peer chose to send. A frame past
+    // MAX_FRAME_BYTES is held as its first MAX_FRAME_BYTES + 1 bytes instead:
+    // core/frame.js refuses it on length before it reads a byte, so the
+    // receiver meets exactly the failure it would have met with the whole
+    // thing, and the hold never costs more than the comment above promises.
+    if (early.length < EARLY_FRAME_LIMIT) {
+      early.push(bytes.length > MAX_FRAME_BYTES ? bytes.subarray(0, MAX_FRAME_BYTES + 1).slice() : bytes)
+    }
   }
 
   frameAction.onMessage = (data, { peerId: from }) => {
@@ -1065,19 +1076,36 @@ export async function openRoom({
     }, () => never)
     : never
 
+  // Every room that resolved and is not the one kept is left. Aborting tears
+  // down the attempts still trying, but one that resolved before the abort
+  // landed has already taken its abort listener off and stays joined: a room
+  // whose peer then sits waiting on a member who never speaks again. The
+  // listener's branch and the deadline's used to abort and nothing else, so
+  // a room that finished in the same tick as either was never left.
+  /** @param {ResolvedAttempt | null} kept */
+  const leaveTheRest = kept => {
+    ac.abort()
+    attempts.forEach(p =>
+      p.then(
+        resolved => { if (resolved !== kept) tryLeave(resolved.room) },
+        () => {},
+      ),
+    )
+  }
+
   /** @type {ResolvedAttempt} */
   let winner
   try {
     const won = await reconnectGate.whilePairing(Promise.race([rooms, local, timeout]))
     if ('local' in won) {
-      ac.abort()
+      leaveTheRest(null)
       clearTimeout(timer)
       onStatus?.('Paired over the local network')
       return won.local
     }
     winner = won.room
   } catch (error) {
-    ac.abort()
+    leaveTheRest(null)
     clearTimeout(timer)
     listener?.close()
     // Promise.any rejects with an AggregateError only when every strategy
@@ -1092,15 +1120,9 @@ export async function openRoom({
   // resolves the listener, so no SAS was shown on that side to forget.
   listener?.close()
 
-  // Winner found. Aborting tears down every strategy still trying; the .then()
-  // mops up the rare loser that resolved in the same tick as the winner.
-  ac.abort()
-  attempts.forEach(p =>
-    p.then(
-      resolved => { if (resolved !== winner) tryLeave(resolved.room) },
-      () => {},
-    ),
-  )
+  // Winner found. Aborting tears down every strategy still trying, and the
+  // rare loser that resolved in the same tick as the winner is left too.
+  leaveTheRest(winner)
 
   onStatus?.(`Paired over ${winner.strategy}`)
 
