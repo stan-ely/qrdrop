@@ -74,6 +74,23 @@ code, and the native command line built and kept a connection offer for every on
 no limit. It now keeps at most eight unanswered offers and drops the oldest for a
 newcomer. An offer the real device has answered is never dropped.
 
+**Smaller limits on what the other end can make this one do.** A paired device that
+went on sending after being asked to pause filled the receiver's memory for as long as
+it kept going; once 64 MB are waiting the transfer now ends and says why. Every qrdrop
+since 0.4.0 pauses when asked, so no real sender reaches that. Frames that arrive before
+the command line is ready for them are held, and a peer could make each one as large as
+it liked; each is now held at no more than a frame's size. The native command line's
+network layer limits how many unfinished messages a peer may have open and how many
+bytes they hold together, no longer lets a garbage answer to a connection offer use the
+offer up, and leaves the room password out of its debug output. When pairing finishes,
+every network it did not keep is left, including when it paired without internet.
+Before, a network that finished at the same moment stayed joined. Both command lines
+leave the room when the symbols do not match and on Ctrl-C at that question, so the
+other device hears at once rather than when its connection times out. The website's
+share target refuses a file posted to it by another website. An error the other device
+sent is now quoted and said to be theirs, and beam calls its hash a file checksum,
+which is all it is: it shows the file arrived whole, not who sent it.
+
 **How releases are built.** The npm packages are now published from a step that runs
 only npm itself, on files packed by an earlier step. Before, the publish step also
 installed and ran this project's dependencies while holding the credential that

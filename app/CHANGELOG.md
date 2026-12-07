@@ -82,6 +82,16 @@ post fake arrivals on a pairing's topic, without the code, and the native sessio
 default on Linux) built and kept a connection offer for every one, with no limit. It now
 keeps at most eight unanswered offers and drops the oldest for a newcomer.
 
+**Smaller limits on what the other end can make this one do.** A paired device that
+went on sending after being asked to pause filled the app's memory for as long as it
+kept going; once 64 MB are waiting the transfer now ends and says why. Every qrdrop
+since npm 0.4.0, and every app release, pauses when asked, so no real sender reaches
+that. Frames that arrive before the app is ready for them are held at no more than a
+frame's size each. When pairing finishes, every network it did not keep is left,
+including when it paired without internet. An error the other device sent is now quoted
+and said to be theirs, and beam calls its hash a file checksum, which is all it is: it
+shows the file arrived whole, not who sent it.
+
 **How the Android app is signed.** The release APKs and the Play bundle are now signed
 in a separate step that runs none of the build's tools or dependencies, so the signing
 key is never on the machine while third-party build code runs. The certificate is the
