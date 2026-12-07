@@ -87,8 +87,9 @@ beside where it was saved points your file manager straight at it. History's row
 the same two, for as long as the file stays where qrdrop saved it. Files that could run
 as programs (`.exe`, `.bat`, `.msi`, `.sh`, `.app` and the like) are never opened
 straight from qrdrop; use Show in folder and open them yourself if you trust them. On
-Windows, received files are now marked as downloaded from the internet, as a browser
-marks them, so Windows warns before running one.
+Windows and macOS, received files are now marked as downloaded from the internet, as a
+browser marks them, so Windows warns before running one and macOS checks an app or script
+the first time it is opened.
 
 **Pair with no internet.** Settings has a new switch, **Pair without internet**. With it
 on, the code you show carries this device's address on the local network, and a device

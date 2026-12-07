@@ -102,6 +102,16 @@ jobs:
       - run: npx tauri build --debug --no-bundle
         working-directory: app
 
+      # The quarantine mark on a received file is the one piece of the shell
+      # that is macOS-only and has no other way to be checked: there is no Mac
+      # on this project, and a setxattr that silently does nothing looks
+      # exactly like one that works until Gatekeeper fails to ask. Only the
+      # received module's tests, so this costs a test build of one module's
+      # worth of new code on top of the compile above.
+      - if: runner.os == 'macOS'
+        run: cargo test --lib 'received::'
+        working-directory: app/src-tauri
+
   # iOS is compiled here and nowhere else -- there is no Mac on this project,
   # so without this job "does the iOS target still link" has no answer.
   ios:

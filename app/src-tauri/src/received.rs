@@ -174,16 +174,61 @@ pub async fn received_reveal(app: tauri::AppHandle, id: String) -> Result<(), St
 }
 
 /// Marks a file this app just wrote as downloaded from the internet, which is
-/// what a browser does to everything it saves. Without it, a received `.exe`
-/// double-clicked in Explorer runs with no SmartScreen check, and a Word
-/// document skips Protected View. Best effort: the file is complete, and a
-/// volume without alternate data streams (FAT32, some network shares) refuses
-/// the stream, which is no reason to fail the transfer.
+/// what a browser does to everything it saves. The peer chose the name and the
+/// bytes, so the checks a system owes a downloaded file are owed to this one.
+///
+/// On Windows that is the `Zone.Identifier` stream. Without it, a received
+/// `.exe` double-clicked in Explorer runs with no SmartScreen check, and a
+/// Word document skips Protected View.
+///
+/// On macOS it is `com.apple.quarantine`, which is what makes Gatekeeper check
+/// an app or a script the first time it is opened from Finder, and what makes
+/// Finder say where it came from. Without it a received `.command`, or a
+/// `.app` inside a zip (Archive Utility carries the attribute on to what it
+/// unpacks), runs unchecked. A sandboxed app gets the attribute from the
+/// system on every file it writes; this one is not sandboxed, so nothing
+/// writes it unless we do.
+///
+/// Best effort on both: the file is complete, and a volume that refuses the
+/// mark (FAT32, exFAT, some network shares) is no reason to fail the
+/// transfer.
 #[cfg(windows)]
-pub fn mark_of_the_web(path: &std::path::Path) {
+pub fn mark_as_downloaded(path: &std::path::Path) {
     let mut stream = path.as_os_str().to_owned();
     stream.push(":Zone.Identifier");
     let _ = std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n");
+}
+
+#[cfg(target_os = "macos")]
+pub fn mark_as_downloaded(path: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return };
+    let value = quarantine_value(std::time::SystemTime::now());
+    // SAFETY: both names are NUL-terminated and outlive the call, and the
+    // value's pointer and length describe one live buffer. The result is
+    // ignored for the reason above.
+    unsafe {
+        libc::setxattr(
+            path.as_ptr(),
+            c"com.apple.quarantine".as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+            0,
+        );
+    }
+}
+
+/// `flags;hex-seconds;agent;event-id`, the shape Safari writes. Flags `0083`
+/// are Safari's own: downloaded, with the person's approval still to come,
+/// which is what puts Gatekeeper's first-open check in front of it. The event
+/// id would name a row in the system's quarantine-events database, which only
+/// LaunchServices' own API writes; with no row to name it is left empty, a
+/// form LaunchServices accepts.
+#[cfg(any(target_os = "macos", test))]
+fn quarantine_value(now: std::time::SystemTime) -> String {
+    let secs = now.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    format!("0083;{secs:08x};qrdrop;")
 }
 
 #[cfg(test)]
@@ -238,12 +283,37 @@ mod tests {
         assert_eq!(existing(&saved), Err(GONE.to_owned()));
     }
 
+    #[test]
+    fn the_quarantine_value_is_the_shape_launch_services_reads() {
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(0x6560_0000);
+        assert_eq!(quarantine_value(t), "0083;65600000;qrdrop;");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_received_file_is_quarantined() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::env::temp_dir().join(format!("qrdrop-quarantine-{}.command", std::process::id()));
+        std::fs::write(&path, b"#!/bin/sh\n").unwrap();
+        mark_as_downloaded(&path);
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        let mut buf = [0u8; 128];
+        // SAFETY: as in mark_as_downloaded, into a live buffer of buf.len().
+        let n = unsafe {
+            libc::getxattr(c.as_ptr(), c"com.apple.quarantine".as_ptr(), buf.as_mut_ptr().cast(), buf.len(), 0, 0)
+        };
+        assert!(n > 0, "no quarantine attribute: {}", std::io::Error::last_os_error());
+        let value = std::str::from_utf8(&buf[..n as usize]).unwrap();
+        assert!(value.starts_with("0083;") && value.ends_with(";qrdrop;"), "{value}");
+        let _ = std::fs::remove_file(path);
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_received_file_is_marked_as_downloaded() {
         let path = std::env::temp_dir().join(format!("qrdrop-motw-{}.exe", std::process::id()));
         std::fs::write(&path, b"MZ").unwrap();
-        mark_of_the_web(&path);
+        mark_as_downloaded(&path);
         let mut stream = path.as_os_str().to_owned();
         stream.push(":Zone.Identifier");
         let zone = std::fs::read_to_string(stream).unwrap();

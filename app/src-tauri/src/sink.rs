@@ -352,9 +352,9 @@ pub async fn finish(app: &tauri::AppHandle, open: Open) -> Result<Closed, String
     // A file the person chose in iOS's save() is theirs to find; nothing there
     // offers to open it.
     if kind != Kind::Chosen {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if let FilePath::Path(p) = &path {
-            crate::received::mark_of_the_web(p);
+            crate::received::mark_as_downloaded(p);
         }
         let saved = Saved { target: path.to_string(), name: closed.name.clone().unwrap_or(name) };
         closed.file = Some(app.state::<ReceivedFiles>().register(saved));

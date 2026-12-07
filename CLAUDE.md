@@ -842,9 +842,12 @@ resolves and copies the target in from the Rust side. A command that took a path
 page would be `given_path`'s hole again, now with a launch at the end of it. Open is
 withheld for a type whose default handler runs it (`openable`, a denylist), and **refused in
 Rust as well as left off the screen**, because the peer chose the name. Do not "simplify"
-the check down to the view. On Windows `finish` writes a `Zone.Identifier` stream
-(ZoneId=3), so a received `.exe` double-clicked from Show in folder meets SmartScreen
-anyway. The opener calls are its Rust API, which `capabilities/default.json`'s narrow
+the check down to the view. `finish` also marks the file as downloaded
+(`received::mark_as_downloaded`): a `Zone.Identifier` stream (ZoneId=3) on Windows and
+`com.apple.quarantine` on macOS, so a received `.exe`, `.app` or `.command` opened from
+Show in folder meets SmartScreen or Gatekeeper anyway. A sandboxed macOS app gets the
+attribute for free and this one is not sandboxed, so nothing else writes it. There is no
+Mac on this project: `app.yml`'s macOS leg runs that module's tests, and is the only check. The opener calls are its Rust API, which `capabilities/default.json`'s narrow
 `opener:allow-open-url` scope does not govern and need not widen for. Android opens
 through `StoragePlugin.kt`'s `openFile`, an `ACTION_VIEW` with a read grant, and has no
 Show in folder.
