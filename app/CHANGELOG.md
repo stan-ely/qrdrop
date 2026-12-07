@@ -44,7 +44,8 @@ eight.
 of the app that save, send and look up a file took a path from the page and used it
 as given. Something able to run script in the app's page could therefore overwrite any
 file you can write, or send any file you can read. A path is now used only if it came
-from a file you picked, dropped on the window, or shared into the app.
+from a file you picked, dropped on the window, or shared into the app. The page has
+also lost its read access to the app's own folders, which it never used.
 
 **Security: a received file always lands in the qrdrop folder on Windows.** On Windows,
 a file received through the native session (not the default there) with a name like
