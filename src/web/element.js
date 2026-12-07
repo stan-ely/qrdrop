@@ -915,6 +915,19 @@ export class QRDropElement extends HTMLElement {
   _consumeHashCode() {
     const hash = location.hash.slice(1)
     if (!hash) return
+    // The done screen is not busy, whatever it is showing: the session it
+    // reports has ended, and a code scanned with the system camera while the
+    // app sits there is the next transfer. It used to be refused with "Finish
+    // this transfer first." -- about a transfer that had finished -- and was
+    // then gone, measured on a phone. The one roll per secret is not touched:
+    // that rule is about re-entering our own pairing, and this is a new secret
+    // the other device chose.
+    if (this._state.screen === 'done') {
+      try {
+        decodePairing(hash)
+        this._reset()
+      } catch { /* an ordinary anchor; left to the branch below */ }
+    }
     if (this._state.screen !== 'choose') {
       // Busy: the code is refused, and it is still cleared. This used to
       // return before the replaceState, so a code that arrived mid-transfer
@@ -1931,8 +1944,11 @@ export class QRDropElement extends HTMLElement {
     // of the file into an empty room and then awaiting a 'done' forever, with
     // the room never closed. Failing the stream ends the send at its next
     // chunk, into the catch below, which lands on done/failed and closes the
-    // room. Before Confirm there is no send to end, and the sheet is all there
-    // is to do -- the same as before.
+    // room. Before Confirm there is no send to end, but there is a session:
+    // it is ended here and lands on done/failed, as the receiver's handler
+    // does. It used to open the sheet and nothing else, and on a phone whose
+    // receiver had gone, closing that sheet left the verify screen standing
+    // over a dead room, "They match -- send the message" still live under it.
     //
     // Deferred behind receiver.settled() for the reason runSend in cli.js
     // gives: a receiver's close arrives right behind its 'done' (or its
@@ -1947,11 +1963,16 @@ export class QRDropElement extends HTMLElement {
         if (this._sessionEnded) return
         const error = new Error(PEER_DISCONNECTED)
         control.fail(error)
-        if (!sending) this._fail(error)
+        if (sending) return
+        this._onVerifyConfirm = null
+        this._failTransfer(error)
       })
     })
 
     await this._publishPath(room, file.size)
+    // The peer can leave during that await, and the verify screen set below
+    // would then stand over the done screen the leave has just put up.
+    if (this._sessionEnded) return
 
     // Verify before anything about the file leaves this device -- the
     // manifest alone would disclose its name and size.
