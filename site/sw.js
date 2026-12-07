@@ -92,14 +92,16 @@ async function receiveShare(request) {
   // land its visitor on a send of a file the site chose. Sec-Fetch-Site would
   // be the clean test and is not visible from a worker: Chromium adds it
   // after the worker has had the request (measured, Chromium 153), while
-  // Origin is there, and carries the other site's. So a foreign origin is
-  // refused. `null` is not, though a sandboxed frame's form sends it, because
-  // what an OS share carries has not been measured on a device, and refusing
-  // it there would make sharing into the site do nothing at all. The cost of
-  // what is left is small: the visitor is on a send screen with a file they
-  // did not pick, and nothing leaves before they pair and confirm the SAS.
+  // Origin is there, and carries the other site's. So any origin but ours is
+  // refused, `null` included, which is what a sandboxed frame's form sends.
+  // A real share carries ours: measured on Android 16, Chrome 158, sharing a
+  // file from Files by Google into the installed app, the worker saw Origin
+  // set to this site's own origin and an empty Referer. A request with no
+  // Origin at all is still let through, because no platform's share has been
+  // seen to send none and refusing it would make sharing into the site do
+  // nothing, silently, wherever one does.
   const origin = request.headers.get('origin')
-  if (origin && origin !== 'null' && origin !== self.location.origin) {
+  if (origin && origin !== self.location.origin) {
     return Response.redirect(home.href, 303)
   }
 
