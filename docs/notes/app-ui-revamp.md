@@ -10,12 +10,54 @@ change could break moves into CLAUDE.md, the way the LAN path's rules did.
 |---|---|---|---|---|
 | 1. Close the native gaps; start this note | built | none | no | text both ways and the QUIC badge on the native session; see "Phase 1: as built" |
 | 2. App shell, Home, Settings, About | built | 1 | Android recommended | see "Phase 2: as built" |
-| 3. Screen redesign, shared with the site | built | 2 | no | direction approved 2026-11-03; see "Phase 3: as built". Not yet seen on a phone |
-| 4. History | built | 2 | Android recommended | see "Phase 4: as built". Desktop verified end to end; not yet run on a phone |
+| 3. Screen redesign, shared with the site | built | 2 | no | direction approved 2026-11-03; see "Phase 3: as built" and "Phone checks, 2026-12-07". Seen on one phone; four bugs found and fixed |
+| 4. History | built | 2 | Android recommended | see "Phase 4: as built" and "Phone checks, 2026-12-07". Run on one phone, and survives an update |
 | 5. Platform polish | built | 3, 4 | yes | see "Phase 5: as built". Android on one phone; Windows; Linux under WSLg; macOS not run |
 | 6. Offline-pairing UI | built, no phone yet | 3 and offline pairing phase C | yes | see "Phase 6: as built". Checked in Playwright and the unit suites; real scans of a locator code at phone size not yet done |
 
 Phases 3 and 4 can run in either order. Each runs in a fresh session.
+
+## Phone checks, 2026-12-07
+
+A debug build from the tree, on the Realme RMX3868 (Android 16, WebView 151), driven by
+`adb input` taps and swipes, so every gesture was a real touch, with the page read over
+CDP. It was installed twice more over itself with `adb install -r`.
+
+**Seen working.** Verify, done, the error sheet, the compose sheet above the keyboard with
+Send reachable, History and Settings at phone size, and the History switch. A file and a
+message in each direction against the CLI, over the local network. History kept every
+entry across both updates, so `app_data_dir` survives an update.
+
+**Found and fixed.** Each one passed everything that is not a finger.
+
+- **The drag-to-dismiss never worked under a finger.** The sheet's `touch-action` was
+  `auto`, so Chrome took the movement for a pan: two `pointermove`s, then a
+  `pointercancel`, and the sheet sprang back. A synthetic drag never pans. The handle
+  band now claims the `touchstart`. The first version of that claim forgot a lower
+  bound, and a tap on the backdrop above the sheet counted as the handle. Its click was
+  swallowed, so a backdrop tap stopped closing anything. It was found on the same phone
+  and fixed before commit.
+- **A code arriving on done was refused** with "Finish this transfer first.", about a
+  transfer that had finished. Done now resets and takes it.
+- **A sender whose receiver vanished at the SAS was left on verify.** The leave opened the
+  error sheet and nothing else. Closing the sheet left "They match -- send the message"
+  live over a dead room. It now lands on done/failed, as the receiver's handler already
+  did. Measured: about 13 s from a killed CLI to the screen changing.
+- **History said "Received" of a receive that failed.** It says Incoming or Outgoing
+  unless the transfer completed.
+
+The toast moved from the bottom of the component to the top. At the bottom it lay over
+"They don't match" for its four seconds, because the path toast fires on verify.
+
+**Found and not fixed.** Back with a sheet open on the choose screen closes the app. The
+WebView does not route Back to a dialog the way Chrome's CloseWatcher does, and on choose
+there is no sentinel entry to catch it. A fix means a history entry per open sheet, which
+runs into the shell's one-entry-per-step rule and `checkAppNavigation`'s count of pushes.
+It is a decision for its own session.
+
+**Still owed.** Phase 6's real scans of a locator code. They need a person holding the
+phone. Also the `@starting-style` entrance on WebView2 and Safari, and every check on a
+second phone.
 
 ## The problem
 

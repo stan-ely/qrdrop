@@ -123,6 +123,15 @@ device showing the code now tells the other which network it kept, and the devic
 scanned waits to hear it before showing anything. Paired with a device on an older version,
 it pairs as it did before, with no extra wait.
 
+**Fixed: rough edges seen on a phone.** Dragging a sheet down by its handle now closes it.
+On a phone the drag was taken for a scroll and the sheet sprang back. A code opened while the
+done screen is up now starts the next transfer, where it was refused with "Finish this
+transfer first." If the other device goes away while the four symbols are on screen, the
+sending side now ends on "Transfer failed". It used to stay on the symbols, with a button
+that would try to send into a connection that was gone. The short notice that says how the
+devices are connected now appears at the top of the screen, not over the buttons, where it
+had been covering "They don't match".
+
 ## 0.7.0 — 2026-11-03
 
 **Ready for codes that work without the internet.** A pairing code may now carry a
