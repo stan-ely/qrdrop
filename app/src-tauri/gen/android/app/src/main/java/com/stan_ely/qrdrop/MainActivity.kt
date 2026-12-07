@@ -315,6 +315,11 @@ class MainActivity : TauriActivity() {
     }
 
     try {
+      val refused = refusal(uri)
+      if (refused != null) {
+        Log.w(TAG, "refused a shared stream (" + refused + "): " + uri)
+        return
+      }
       val name = displayName(uri)
       // A directory of our own inside the cache, so clearing a stale share
       // cannot touch anything else the app keeps there.
@@ -360,6 +365,57 @@ class MainActivity : TauriActivity() {
       // and the one that looks exactly like nothing having happened.
       Log.w(TAG, "could not stash the shared file", e)
     }
+  }
+
+  /**
+   * Why a shared URI must not be read, or null when it may be.
+   *
+   * This activity is exported, so any app can send it a share, and the
+   * stream is opened with qrdrop's permissions rather than the sender's.
+   * That is the point of a share when the sender grants us a URI of its own,
+   * and a confused deputy when the URI names something only qrdrop can open:
+   * the sender gets qrdrop to read it and put it on the send screen. Getting
+   * the bytes off the phone still takes a person confirming the SAS with a
+   * second device, so this is narrow, but the three ways in are cheap to
+   * close and none of them is a share anyone means:
+   *
+   * - Anything but `content:`. A `file:` path is read with this process's
+   *   own access, which reaches the app's private directory, History
+   *   included. An app targeting Android 7 or later cannot send a `file:`
+   *   URI at all without FileUriExposedException, so an ordinary share
+   *   never carries one.
+   * - A provider of our own. Its paths are ours, and its being reached
+   *   through a share would be another app pointing us at our own files.
+   * - A URI the save-folder grant opens (StoragePlugin). That grant is to a
+   *   folder the person chose, possibly Documents or the whole of Download,
+   *   and it covers exactly the URIs that sit under its tree path, which is
+   *   how Android's prefix grant matches them. A file manager working
+   *   through a tree grant of its own and sharing from inside that same
+   *   folder is refused as well. A share of a URI the sending app owns (its
+   *   FileProvider, or a plain `/document/` URI it was granted) is not under
+   *   that path and is unaffected.
+   *
+   * Not closed: a MediaStore entry qrdrop created, which it can read as its
+   * owner. Those are files it received, and refusing them would also refuse
+   * a gallery re-sharing a received photo, which is the ordinary case.
+   */
+  private fun refusal(uri: Uri): String? {
+    if (uri.scheme != "content") return "not a content URI"
+    val authority = uri.authority ?: return "no authority"
+    if (authority == packageName || authority.startsWith("$packageName.")) return "our own provider"
+    @Suppress("DEPRECATION")
+    val provider = packageManager.resolveContentProvider(authority, 0)
+    if (provider?.packageName == packageName) return "our own provider"
+    val segments = uri.pathSegments
+    for (held in contentResolver.persistedUriPermissions) {
+      val tree = held.uri
+      if (tree.authority != authority) continue
+      val prefix = tree.pathSegments
+      if (segments.size >= prefix.size && segments.subList(0, prefix.size) == prefix) {
+        return "under the save-folder grant"
+      }
+    }
+    return null
   }
 
   /**

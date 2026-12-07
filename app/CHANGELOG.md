@@ -53,6 +53,12 @@ Downloads\qrdrop. A name that pointed at a hidden part of a file, or at a device
 as `CON`, got through too. Every received name now goes through the same cleaning the
 other paths use, so that file arrives as `C_evil.dll` in the qrdrop folder.
 
+**Security: on Android, another app can no longer share qrdrop's own files into it.** A
+share is read with qrdrop's permissions, so an app on the same phone could share a path
+inside qrdrop's private storage, or a file in the folder you let qrdrop save to, and have
+it put on the send screen, though it still needed you to pair and confirm before anything
+left the phone. Those shares are now refused; sharing a file from another app works as before.
+
 **Security: a paired device could send a file with no size, or change the offer just
 before Accept.** The app accepted an offer without checking its fields. One with no
 size skipped the 64 MB limit for relayed transfers and the size check while receiving,
