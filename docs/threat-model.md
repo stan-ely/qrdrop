@@ -79,7 +79,10 @@ before relying on it. The mechanisms referred to here are described in
 
   Because the QR *is* the credential, the leak paths stop being network paths:
   a screen share, an OBS scene, a recorded standup, a screenshot that syncs to
-  a photo library. Unlike a password there is nothing to rotate afterwards. So
+  a photo library. A scanned link is one more: the page clears the code from
+  the address bar at once, but the browser has already put the visit, code
+  and all, in its history, and a browser that syncs history copies it to the
+  person's other devices. Unlike a password there is nothing to rotate afterwards. So
   it is worth being precise about how long that code stays useful, which is
   neither "one-shot" nor "live forever":
 

@@ -901,9 +901,16 @@ export class QRDropElement extends HTMLElement {
    * The hash is cleared immediately, before the code inside it is even
    * decoded, via replaceState rather than a normal navigation (which would add
    * a history entry). A decryption key sitting in the address bar can be
-   * copied, bookmarked, or synced to another device's history without anyone
-   * realising it is sensitive -- the bare `qrdrop:` code never had that
-   * problem because it never went in a URL at all.
+   * copied, bookmarked or shared from there without anyone realising it is
+   * sensitive -- the bare `qrdrop:` code never had that problem because it
+   * never went in a URL at all.
+   *
+   * What this cannot do is take the visit back. The browser recorded the URL,
+   * fragment and all, in its history list when it navigated, before any
+   * script ran, and replaceState rewrites the tab's entry, not that record --
+   * so a browser that syncs history still carries the code to the person's
+   * other devices. docs/threat-model.md lists that among the ways a code
+   * leaks, and says how long one stays worth anything once it has.
    */
   _consumeHashCode() {
     const hash = location.hash.slice(1)
