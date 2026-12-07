@@ -771,8 +771,15 @@ ${sheetCSS()}
  * thing it is reporting about. Nothing clips it -- :host sets no overflow, and
  * only .card-body does, which is not an ancestor of this.
  *
- * Sitting just above the card's bottom edge puts it directly over the action
- * bar, which is where the eye already is.
+ * It sits at the top of the component, over the heading. It used to sit
+ * just above the bottom edge, on the reasoning that the action bar is where
+ * the eye already is, and that is exactly what was wrong with it: on a phone
+ * the path toast fires on the verify screen, and it lay over "They don't
+ * match" for its four seconds -- the one decision the app exists to put in
+ * front of someone. On done it covered "Receive another file". A heading the
+ * person has already read is the cheapest thing on any screen to cover.
+ * On the site the component's top is below the page header, so this stays
+ * clear of the page's own chrome, the reason it is not position: fixed.
  *
  * pointer-events: none because it must never intercept a tap meant for the
  * button underneath it. It says something; it is not something to use.
@@ -781,7 +788,7 @@ ${sheetCSS()}
 
 .toast {
   position: absolute;
-  inset-block-end: var(--sp-4);
+  inset-block-start: var(--sp-4);
   inset-inline: var(--sp-4);
   margin-inline: auto;
   inline-size: fit-content;
@@ -799,7 +806,7 @@ ${sheetCSS()}
 }
 
 @keyframes toast-in {
-  from { opacity: 0; transform: translateY(var(--sp-3)); }
+  from { opacity: 0; transform: translateY(calc(-1 * var(--sp-3))); }
   to { opacity: 1; transform: none; }
 }
 
