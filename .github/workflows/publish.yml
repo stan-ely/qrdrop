@@ -193,7 +193,7 @@ jobs:
       # of it and the registry is asked about the name.
       - name: Publish the platform packages
         run: |
-          for tgz in npm-out/platforms/*.tgz; do
+          for tgz in ./npm-out/platforms/*.tgz; do
             name="$(tar -xOzf "$tgz" package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).name')"
             if npm view "$name@$VERSION" version > /dev/null 2>&1; then
               echo "$name@$VERSION is already published; skipping."
@@ -202,7 +202,12 @@ jobs:
             npm publish "$tgz" --provenance --access public
           done
 
-      - run: npm publish "npm-out/qrdrop-$VERSION.tgz" --provenance --access public
+      # The ./ is load-bearing. npm reads a bare `a/b.tgz` as a GitHub
+      # shorthand, user `a` and repository `b.tgz`, and 0.8.0's first run tried
+      # to clone npm-out/qrdrop-0.8.0.tgz over ssh and failed, after the
+      # platform packages had gone out. The loop above escapes it only because
+      # its paths have two slashes.
+      - run: npm publish "./npm-out/qrdrop-$VERSION.tgz" --provenance --access public
 
   # The Release is the page people land on from the repo. v0.2.0 and v0.3.0 got
   # one by hand, with their CHANGELOG text pasted in; this makes that automatic
